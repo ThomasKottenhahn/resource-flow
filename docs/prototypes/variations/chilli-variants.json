@@ -1,0 +1,43 @@
+{
+  "_command": "rflow chilli.rf --variants \"2600 g chilli\" --json",
+  "product": "chilli",
+  "quantity": { "value": 2600, "unit": "g" },
+  "tags": [],
+  "currency": "€",
+  "time_unit": "min",
+  "slots": ["beans", "pepper"],
+  "variants": [
+    {
+      "choices": {
+        "beans":  { "variant": "black_beans", "tags": ["beans"] },
+        "pepper": { "variant": "chipotle",    "tags": ["chili_pepper", "smoked"] }
+      },
+      "cheapest": { "cost": 14.98, "time": 180 },
+      "fastest":  { "cost": 15.58, "time": 60 }
+    },
+    {
+      "choices": {
+        "beans":  { "variant": "black_beans", "tags": ["beans"] },
+        "pepper": { "variant": "jalapeno",    "tags": ["chili_pepper"] }
+      },
+      "cheapest": { "cost": 14.46, "time": 180 },
+      "fastest":  { "cost": 15.06, "time": 60 }
+    },
+    {
+      "choices": {
+        "beans":  { "variant": "kidney_beans", "tags": ["beans"] },
+        "pepper": { "variant": "chipotle",     "tags": ["chili_pepper", "smoked"] }
+      },
+      "cheapest": { "cost": 14.18, "time": 180 },
+      "fastest":  { "cost": 14.78, "time": 60 }
+    },
+    {
+      "choices": {
+        "beans":  { "variant": "kidney_beans", "tags": ["beans"] },
+        "pepper": { "variant": "jalapeno",     "tags": ["chili_pepper"] }
+      },
+      "cheapest": { "cost": 13.66, "time": 180 },
+      "fastest":  { "cost": 14.26, "time": 60 }
+    }
+  ]
+}

@@ -1,13 +1,13 @@
 # Issue Tracker
 
-Local Markdown files under `.scratch/`. Full conventions: [agents/issue-tracker.md](agents/issue-tracker.md). Triage labels: [agents/triage-labels.md](agents/triage-labels.md).
+Local Markdown files under `.scratch/`. Each feature directory is prefixed with its number in implementation order (`.scratch/15-variations/`). A new feature takes the next free number. Branches use the slug without the number (`feat/variations`). Full conventions: [agents/issue-tracker.md](agents/issue-tracker.md). Triage labels: [agents/triage-labels.md](agents/triage-labels.md).
 
 ## 1. Creating, viewing, listing and closing tickets
 
-- **Spec:** `.scratch/<feature-slug>/spec.md`
-- **Create:** add `.scratch/<feature-slug>/issues/<NN>-<ticket-slug>.md`, numbered from `01`, one file per ticket, with a `Status:` line near the top (e.g. `Status: ready-for-agent`).
+- **Spec:** `.scratch/<NN>-<feature-slug>/spec.md`
+- **Create:** add `.scratch/<NN>-<feature-slug>/issues/<NN>-<ticket-slug>.md`, numbered from `01`, one file per ticket, with a `Status:` line near the top (e.g. `Status: ready-for-agent`).
 - **View:** read the file.
-- **List:** list `.scratch/<feature-slug>/issues/` (or `.scratch/*/issues/` for all features).
+- **List:** list `.scratch/<NN>-<feature-slug>/issues/` (or `.scratch/*/issues/` for all features).
 - **Close:** set `Status: resolved`. Comments go at the bottom under `## Comments`.
 
 ## 2. Blocking dependencies
@@ -16,7 +16,7 @@ Add a `Blocked by: NN, NN` line near the top of the ticket. A ticket is unblocke
 
 ## 3. Test plans
 
-Each ticket's test plan sits beside the ticket: `.scratch/<feature-slug>/issues/<NN>-<ticket-slug>-test-plan.md`.
+Each ticket's test plan sits beside the ticket: `.scratch/<NN>-<feature-slug>/issues/<NN>-<ticket-slug>-test-plan.md`.
 
 ## 4. Branches and pull requests
 

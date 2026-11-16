@@ -1,0 +1,22 @@
+{
+  "_command": "rflow bakery.rf --variants \"10 bun [organic]\" --json",
+  "_note": "cardamom is excluded: organic is an intersect tag and the cardamom filling is not organic.",
+  "product": "bun",
+  "quantity": { "value": 10, "unit": "piece" },
+  "tags": ["organic"],
+  "currency": "€",
+  "time_unit": "min",
+  "slots": ["filling"],
+  "variants": [
+    {
+      "choices": { "filling": { "variant": "brown_butter_cinnamon", "tags": ["butter_filling", "cinnamon"] } },
+      "cheapest": { "cost": 8.38, "time": 130 },
+      "fastest":  { "cost": 8.98, "time": 115 }
+    },
+    {
+      "choices": { "filling": { "variant": "classic_cinnamon", "tags": ["butter_filling", "cinnamon", "organic"] } },
+      "cheapest": { "cost": 8.74, "time": 70 },
+      "fastest":  { "cost": 9.34, "time": 55 }
+    }
+  ]
+}
