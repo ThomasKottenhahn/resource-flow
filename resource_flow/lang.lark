@@ -4,6 +4,8 @@ program: program_item*
                  | def_stmt ";"
                  | let_stmt ";"
                  | convert_stmt ";"
+                 | intersect_stmt ";"
+                 | propagation_stmt ";"
                  | module
 
     def_stmt: "def" resource supplier_clause?
@@ -15,6 +17,8 @@ program: program_item*
                 | let_stmt ";"
                 | def_stmt ";"
                 | convert_stmt ";"
+                | intersect_stmt ";"
+                | propagation_stmt ";"
                 | module
 
     ?statement: transition
@@ -37,7 +41,15 @@ program: program_item*
     multiset: multiset_item ("," multiset_item)*
     ?multiset_item: resource | IDENTIFIER -> macro_ref
 
-    resource: NUMBER UNIT? name BASIC? tags?
+    intersect_stmt: "intersect" IDENTIFIER ("," IDENTIFIER)*
+    propagation_stmt: "propagation" PROPAGATION_MODE
+    PROPAGATION_MODE: "on" | "off"
+
+    resource: NUMBER UNIT? (name | wildcard) BASIC? tags?
+    wildcard: "?" IDENTIFIER
+
+    // separate start rule for the --variants argument (RecipeParser.parse_variants_arg)
+    variants_arg: NUMBER? UNIT? name tags?
 
     tool_clause: "with" tool ("," tool)*
     using_clause: "using" tool ("," tool)*

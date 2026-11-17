@@ -1,7 +1,32 @@
 from pathlib import Path
+import re
 from lark import Lark, Transformer
+from lark.exceptions import UnexpectedInput, VisitError
 from .models import AggregateGoal, Process, Query, Quantity, RelationalGoal, Resource, Tool, Module, Import, ProgramContext, BasicResourceDef, MacroDef, ConvertStatement
 from dataclasses import dataclass, field
+
+WILDCARD_ONLY_IN_INPUTS = "wildcards are only allowed in process inputs"
+VARIANTS_ARG_USAGE = '--variants expects "[QTY [UNIT]] PRODUCT [TAG, ...]" with flag tags only'
+GOAL_KEYWORDS = frozenset({"cheapest", "fastest", "any"})
+UNIT_NAMES = frozenset({"mg", "g", "kg", "ml", "l", "piece", "min", "s", "h", "kWh", "kJ"})
+DEFINITION_PROPERTIES = frozenset({"basic", "discrete"})
+
+
+def is_flag_tag(tag: str) -> bool:
+    """A flag tag is a plain tag: not a definition property and not a key:value tag."""
+    return tag not in DEFINITION_PROPERTIES and ":" not in tag
+
+
+@dataclass(frozen=True)
+class IntersectDecl:
+    tags: frozenset[str]
+
+
+@dataclass(frozen=True)
+class PropagationDecl:
+    enabled: bool
+    line: int
+
 
 @dataclass
 class ModuleScope:
@@ -24,6 +49,8 @@ class ParseResult:
     reexported_macros: dict[str, set] = field(default_factory=dict)
     converts: list[ConvertStatement] = field(default_factory=list)
     reexported_converts: list[ConvertStatement] = field(default_factory=list)
+    intersect_tags: frozenset[str] = frozenset()
+    propagation: bool | None = None
 
 @dataclass(frozen=True)
 class MacroRef:
@@ -47,8 +74,10 @@ class RecipeTransformer(Transformer):
         """Parse a let statement."""
         ident = str(items[0])
         if ident in self.macros:
-            from lark.exceptions import VisitError
             raise ValueError(f"Macro '{ident}' is already defined.")
+        for item in items[1]:
+            if not isinstance(item, MacroRef) and item[1].is_wildcard:
+                raise ValueError(WILDCARD_ONLY_IN_INPUTS)
         self.macros[ident] = items[1]
         return MacroDef(ident, items[1])
 
@@ -59,6 +88,24 @@ class RecipeTransformer(Transformer):
         val2 = float(items[2])
         unit2 = str(items[3])
         return ConvertStatement(Quantity(val1, unit1), Quantity(val2, unit2))
+
+    def intersect_stmt(self, items):
+        """Parse an intersect declaration listing flag tags."""
+        for tag in items:
+            tag = str(tag)
+            if tag in ("cost", "time"):
+                raise ValueError(f"intersect: '{tag}' is a metric, not a flag tag")
+            if tag in ("basic", "discrete"):
+                raise ValueError(f"intersect: '{tag}' is a definition property, not a flag tag")
+        return IntersectDecl(frozenset(str(t) for t in items))
+
+    def propagation_stmt(self, items):
+        """Parse a propagation on/off declaration."""
+        return PropagationDecl(str(items[0]) == "on", items[0].line)
+
+    def wildcard(self, items):
+        """Parse a wildcard slot (?slot)."""
+        return ("wildcard", str(items[0]))
 
     def macro_ref(self, items):
         """Resolve a macro reference."""
@@ -106,12 +153,16 @@ class RecipeTransformer(Transformer):
         unit = "piece"
         name = ""
         is_basic = False
+        slot = None
         parsed_tags = []
 
         for item in items[1:]:
             if item is None:
                 continue
-            if getattr(item, "type", "") == "UNIT":
+            if isinstance(item, tuple) and item[0] == "wildcard":
+                slot = item[1]
+                name = "?" + slot
+            elif getattr(item, "type", "") == "UNIT":
                 unit = str(item)
             elif isinstance(item, list):
                 parsed_tags = item
@@ -167,6 +218,7 @@ class RecipeTransformer(Transformer):
             cost=unit_cost,
             cost_unit=cost_unit,
             cost_currency=cost_currency,
+            slot=slot,
         )
 
     def multiset(self, items):
@@ -283,6 +335,28 @@ class RecipeTransformer(Transformer):
                         else:
                             proc_tags.add(f"{key}:{val_num}")
 
+        # Tag-only headers have no label; drop the "<label>: " prefix rather than print ": ...".
+        prefix = f"{name}: " if name else ""
+        for item in out:
+            if isinstance(item, MacroRef):
+                continue
+            res = item[1]
+            if res.is_wildcard:
+                raise ValueError(WILDCARD_ONLY_IN_INPUTS)
+            contradicted = sorted(res.tags & res.negated_tags)
+            if contradicted:
+                raise ValueError(f"{prefix}output '{res.name}' both sets and negates '{contradicted[0]}'")
+        for item in inp:
+            if isinstance(item, MacroRef):
+                continue
+            res = item[1]
+            if not res.is_wildcard:
+                continue
+            if res.basic:
+                raise ValueError(f"{prefix}wildcard {res.name} cannot be basic")
+            if not any(is_flag_tag(t) for t in res.tags):
+                raise ValueError(f"{prefix}wildcard {res.name} needs at least one required tag")
+
         # Ensure no non-basic resource has cost in the transition
         for item in (inp | out):
             if isinstance(item, MacroRef):
@@ -325,6 +399,8 @@ class RecipeTransformer(Transformer):
             if isinstance(item, tuple) and item[0] == "macro_ref":
                 continue
             qty, res = item
+            if res.is_wildcard:
+                raise ValueError(WILDCARD_ONLY_IN_INPUTS)
             if res.cost > 0 and not res.basic:
                 raise ValueError(
                     f"Cost can only be specified on basic resources, but '{res.name}' is not basic"
@@ -361,6 +437,8 @@ class RecipeTransformer(Transformer):
     def def_stmt(self, items):
         """Parse a standalone basic resource definition."""
         qty, resource = items[0]
+        if resource.is_wildcard:
+            raise ValueError(WILDCARD_ONLY_IN_INPUTS)
         supplier = None
         for item in items[1:]:
             if isinstance(item, tuple) and item[0] == "supplier":
@@ -438,6 +516,54 @@ class RecipeTransformer(Transformer):
 
 
 
+class VariantsArgTransformer(RecipeTransformer):
+    """Transforms the --variants argument: [QTY [UNIT]] PRODUCT [flag tags]."""
+    def variants_arg(self, items):
+        qty_val = None
+        unit = None
+        name = ""
+        parsed_tags = []
+        for item in items:
+            if item is None:
+                continue
+            if isinstance(item, list):
+                parsed_tags = item
+            elif getattr(item, "type", "") == "NUMBER":
+                qty_val = float(item)
+            elif getattr(item, "type", "") == "UNIT":
+                unit = str(item)
+            else:
+                name = str(item)
+
+        if qty_val is None and unit is not None:
+            raise ValueError(VARIANTS_ARG_USAGE)
+        if qty_val is not None and qty_val <= 0:
+            raise ValueError(VARIANTS_ARG_USAGE)
+        # "g bun" / "10 g" can parse with the unit word as part of the product name.
+        if name.split(" ")[0] in UNIT_NAMES:
+            raise ValueError(VARIANTS_ARG_USAGE)
+
+        tags: set[str] = set()
+        negated: set[str] = set()
+        for t in parsed_tags:
+            if t[0] == "flag" and t[1] not in GOAL_KEYWORDS and is_flag_tag(t[1]):
+                tags.add(t[1])
+            elif t[0] == "negated":
+                negated.add(t[1])
+            else:
+                raise ValueError(VARIANTS_ARG_USAGE)
+        if tags & negated:
+            raise ValueError(VARIANTS_ARG_USAGE)
+
+        qty = Quantity(qty_val, unit) if qty_val is not None else None
+        return qty, Resource(name, tags=tags, negated_tags=negated)
+
+
+def _unwrap_visit_error(exc: VisitError) -> Exception:
+    """Return the original exception raised inside a transformer callback."""
+    return exc.orig_exc if isinstance(exc.orig_exc, ValueError) else exc
+
+
 class RecipeParser:
     """Parses a Resource Flow DSL file into domain models using Lark."""
     def __init__(self, grammar_path: str | None = None) -> None:
@@ -445,6 +571,19 @@ class RecipeParser:
             grammar_path = str(Path(__file__).parent / "lang.lark")
         grammar = Path(grammar_path).read_text(encoding="utf-8")
         self.lark = Lark(grammar, start="program")
+        # The --variants argument is not source code, so "--" is not a comment there.
+        args_grammar = re.sub(r"^\s*%ignore /--.*$", "", grammar, flags=re.MULTILINE)
+        self.variants_lark = Lark(args_grammar, start="variants_arg")
+
+    def parse_variants_arg(self, text: str) -> tuple[Quantity | None, Resource]:
+        """Parse the --variants argument into an optional quantity and a product resource."""
+        try:
+            tree = self.variants_lark.parse(text.strip())
+            return VariantsArgTransformer().transform(tree)
+        except UnexpectedInput:
+            raise ValueError(VARIANTS_ARG_USAGE) from None
+        except VisitError as exc:
+            raise _unwrap_visit_error(exc) from None
 
     @staticmethod
     def _should_import(p: Process, imp: Import, prefix: str | None = None) -> bool:
@@ -505,45 +644,53 @@ class RecipeParser:
 
     def parse_file(self, file_path: str) -> ProgramContext:
         """Parse a DSL file and return the parsed program context."""
-        res = self._parse_file_internal(file_path, {})
+        res = self._parse_file_internal(file_path, {}, is_entry=True)
         return ProgramContext(
             resources=res.resources,
             processes=res.global_processes,
             query=res.query,
             defs=res.defs + res.reexported_defs,
             converts=res.converts + res.reexported_converts,
+            intersect_tags=res.intersect_tags,
+            propagation=True if res.propagation is None else res.propagation,
         )
 
     def parse_string(self, content: str, file_path: str) -> ProgramContext:
         """Parse a DSL string with a given base file path and return the parsed program context."""
-        res = self._parse_string_internal(content, file_path, {})
+        res = self._parse_string_internal(content, file_path, {}, is_entry=True)
         return ProgramContext(
             resources=res.resources,
             processes=res.global_processes,
             query=res.query,
             defs=res.defs + res.reexported_defs,
             converts=res.converts + res.reexported_converts,
+            intersect_tags=res.intersect_tags,
+            propagation=True if res.propagation is None else res.propagation,
         )
 
-    def _parse_file_internal(self, file_path: str, _cache: dict[str, ParseResult]) -> ParseResult:
+    def _parse_file_internal(self, file_path: str, _cache: dict[str, ParseResult], is_entry: bool = False) -> ParseResult:
         content = Path(file_path).read_text(encoding="utf-8")
-        return self._parse_string_internal(content, file_path, _cache)
+        return self._parse_string_internal(content, file_path, _cache, is_entry=is_entry)
 
-    def _parse_string_internal(self, content: str, file_path: str, _cache: dict[str, ParseResult]) -> ParseResult:
+    def _parse_string_internal(self, content: str, file_path: str, _cache: dict[str, ParseResult], is_entry: bool = False) -> ParseResult:
         target_resolved = str(Path(file_path).resolve())
         if target_resolved in _cache:
             cached = _cache[target_resolved]
             return ParseResult(
                 query=Query(set()),
                 owned_processes=cached.owned_processes,
-                reexported_processes=cached.reexported_processes
+                reexported_processes=cached.reexported_processes,
+                intersect_tags=cached.intersect_tags,
             )
 
         # Add empty entry to break circular imports immediately
         _cache[target_resolved] = ParseResult()
 
         tree = self.lark.parse(content)
-        items = RecipeTransformer().transform(tree)
+        try:
+            items = RecipeTransformer().transform(tree)
+        except VisitError as exc:
+            raise _unwrap_visit_error(exc) from None
 
         items, file_inherited_tags, file_inherited_supplier = self._merge_implicit_file_module(items, file_path)
 
@@ -552,11 +699,15 @@ class RecipeParser:
         queries: list[Query] = []
         defs: list[Resource] = []
         converts: list[ConvertStatement] = []
+        intersect_tags: set[str] = set()
+        propagation_decl: PropagationDecl | None = None
+        file_name = Path(file_path).name
         
         # Map module paths to their direct contents
         modules_map: dict[str, ModuleScope] = {}
         
         def walk(item_list, current_path: list[str], inherited_tags: set = None, inherited_supplier: str = None):
+            nonlocal propagation_decl
             if inherited_tags is None: inherited_tags = set()
             mod_key = "::".join(current_path)
             if mod_key not in modules_map:
@@ -594,6 +745,14 @@ class RecipeParser:
                     modules_map[mod_key].defs.append(item)
                 elif isinstance(item, MacroDef):
                     modules_map[mod_key].macros[item.name] = item.multiset
+                elif isinstance(item, IntersectDecl):
+                    intersect_tags.update(item.tags)
+                elif isinstance(item, PropagationDecl):
+                    if current_path or not is_entry:
+                        raise ValueError(f"propagation may only be set in the entry file (found in {file_name})")
+                    if propagation_decl is not None:
+                        raise ValueError(f"propagation is already set (line {propagation_decl.line})")
+                    propagation_decl = item
                 elif isinstance(item, ConvertStatement):
                     converts.append(item)
                     modules_map[mod_key].converts.append(item)
@@ -659,6 +818,7 @@ class RecipeParser:
                         
                         target_res = _cache[target_resolved_path]
                         queries.append(target_res.query)
+                        intersect_tags.update(target_res.intersect_tags)
                         
                         if imp.is_file:
                             prefix = Path(imp.module_name).stem
@@ -731,6 +891,8 @@ class RecipeParser:
             reexported_macros=reexported_macros,
             converts=local_converts,
             reexported_converts=reexported_converts,
+            intersect_tags=frozenset(intersect_tags),
+            propagation=propagation_decl.enabled if propagation_decl else None,
         )
         _cache[target_resolved] = res
         return res

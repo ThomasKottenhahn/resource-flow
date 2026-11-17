@@ -16,8 +16,10 @@ class Resource:
         cost: float = 0.0,
         cost_unit: str | None = None,
         cost_currency: str | None = None,
+        slot: str | None = None,
     ) -> None:
         self.name = name
+        self.slot = slot
         initial_tags = set(tags) if tags else set()
         if basic:
             initial_tags.add("basic")
@@ -31,6 +33,11 @@ class Resource:
     def basic(self) -> bool:
         """Return True if this resource is basic (externally supplied)."""
         return "basic" in self.tags
+
+    @property
+    def is_wildcard(self) -> bool:
+        """Return True if this is a wildcard input (``?slot``) that expands to variants."""
+        return self.slot is not None
 
     def calculate_cost(self, qty: "Quantity") -> float:
         """Calculate the total cost of this resource for a given quantity."""
@@ -198,6 +205,8 @@ class Process:
         tools: set["Tool"] | frozenset["Tool"] | None = None,
         fully_qualified_label: str | None = None,
         cost_currency: str | None = None,
+        template_name: str | None = None,
+        assignment: tuple[tuple[str, str], ...] = (),
     ) -> None:
         self.original_label = original_label
         self.fully_qualified_label = fully_qualified_label or original_label
@@ -210,6 +219,17 @@ class Process:
         self.tags = frozenset(tags) if tags else frozenset()
         self.tools = frozenset(tools) if tools else frozenset()
         self.cost_currency = cost_currency
+        self._template_name = template_name
+        self.assignment = tuple(sorted(assignment))
+
+    @property
+    def template_name(self) -> str:
+        """Name of the process template this process was expanded from (defaults to ``name``)."""
+        return self._template_name if self._template_name is not None else self.name
+
+    @template_name.setter
+    def template_name(self, value: str) -> None:
+        self._template_name = value
 
     def __repr__(self) -> str:
         tag_strs = [t for t in sorted(self.tags)]
@@ -523,6 +543,8 @@ class ProgramContext:
     query: Query
     defs: list[BasicResourceDef]
     converts: list["ConvertStatement"] = field(default_factory=list)
+    intersect_tags: frozenset[str] = frozenset()
+    propagation: bool = True
 
     def __post_init__(self) -> None:
         self.normalize_currencies()
