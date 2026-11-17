@@ -1,6 +1,9 @@
 from typing import Any
 from .models import Process, Quantity, Resource
 
+QUERY_TARGET = "Query"
+"""`DAGEdge.target` of an edge that delivers a product to the query."""
+
 
 class DAGNode:
     """Represents a process node within the resolved Directed Acyclic Graph (DAG."""
@@ -22,11 +25,24 @@ class DAGEdge:
         target: Process | str | None,
         resource: Resource,
         quantity: Quantity,
+        tags: frozenset[str] = frozenset(),
     ) -> None:
         self.source = source
         self.target = target
         self.resource = resource
         self.quantity = quantity
+        # Real flag tags of the resource flowing along this edge. Filled in by
+        # `validation.annotate_tags`; `resource` keeps the requirement as written.
+        self.tags = frozenset(tags)
+
+    @property
+    def from_supplier(self) -> bool:
+        """True if a supplier (or an unnamed source) delivers this edge, not a process."""
+        return self.source is None or isinstance(self.source, str)
+
+    def targets(self, proc: Process) -> bool:
+        """True if this edge delivers into `proc`."""
+        return isinstance(self.target, Process) and self.target.name == proc.name
 
     def __repr__(self) -> str:
         src_name = self.source.name if isinstance(self.source, Process) else str(self.source)
