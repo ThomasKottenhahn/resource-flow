@@ -3,43 +3,25 @@ import pytest
 from resource_flow.tags import combine_output_tags, is_flag_tag
 
 
-def fs(*tags: str) -> frozenset[str]:
+def tagset(*tags: str) -> frozenset[str]:
     return frozenset(tags)
 
 
 # --- is_flag_tag -----------------------------------------------------------
 
 @pytest.mark.parametrize(
-    "tag",
+    "tag, expected",
     [
-        pytest.param("organic", id="T-001-organic"),
-        pytest.param("contains_nuts", id="T-001-contains_nuts"),
+        pytest.param("organic", True, id="T-001-organic"),
+        pytest.param("contains_nuts", True, id="T-001-contains_nuts"),
+        pytest.param("basic", False, id="T-002-basic"),
+        pytest.param("discrete", False, id="T-002-discrete"),
+        pytest.param("co2: 5", False, id="T-003-co2"),
+        pytest.param("cost: 2.0", False, id="T-003-cost"),
     ],
 )
-def test_is_flag_tag_plain_flags_are_true(tag):
-    assert is_flag_tag(tag) is True
-
-
-@pytest.mark.parametrize(
-    "tag",
-    [
-        pytest.param("basic", id="T-002-basic"),
-        pytest.param("discrete", id="T-002-discrete"),
-    ],
-)
-def test_is_flag_tag_definition_properties_are_false(tag):
-    assert is_flag_tag(tag) is False
-
-
-@pytest.mark.parametrize(
-    "tag",
-    [
-        pytest.param("co2: 5", id="T-003-co2"),
-        pytest.param("cost: 2.0", id="T-003-cost"),
-    ],
-)
-def test_is_flag_tag_metrics_are_false(tag):
-    assert is_flag_tag(tag) is False
+def test_is_flag_tag(tag, expected):
+    assert is_flag_tag(tag) is expected
 
 
 # --- combine_output_tags ---------------------------------------------------
@@ -48,57 +30,63 @@ def test_is_flag_tag_metrics_are_false(tag):
     "inputs, written, negated, variant_tags, intersect_tags, propagation, expected",
     [
         pytest.param(
-            [fs("organic", "co2: 5", "discrete"), fs("cinnamon")],
-            fs(), fs(), fs(), fs(), True,
-            fs("organic", "cinnamon"),
+            [tagset("organic", "co2: 5", "discrete"), tagset("cinnamon")],
+            tagset(), tagset(), tagset(), tagset(), True,
+            tagset("organic", "cinnamon"),
             id="T-004-union-filters-non-flags",
         ),
         pytest.param(
-            [fs("organic"), fs("organic", "x")],
-            fs(), fs(), fs(), fs("organic"), True,
-            fs("organic", "x"),
+            [tagset("organic"), tagset("organic", "x")],
+            tagset(), tagset(), tagset(), tagset("organic"), True,
+            tagset("organic", "x"),
             id="T-005-intersect-kept-when-all-inputs-carry",
         ),
         pytest.param(
-            [fs("organic"), fs("contains_nuts")],
-            fs(), fs(), fs(), fs("organic"), True,
-            fs("contains_nuts"),
+            [tagset("organic"), tagset("contains_nuts")],
+            tagset(), tagset(), tagset(), tagset("organic"), True,
+            tagset("contains_nuts"),
             id="T-006-intersect-and-union-per-tag",
         ),
         pytest.param(
             [],
-            fs("filled"), fs(), fs("cardamom"), fs(), True,
-            fs("filled", "cardamom"),
+            tagset("filled"), tagset(), tagset("cardamom"), tagset(), True,
+            tagset("filled", "cardamom"),
             id="T-007-zero-inputs-nothing-propagates",
         ),
         pytest.param(
-            [fs("organic")],
-            fs(), fs(), fs(), fs("organic"), True,
-            fs("organic"),
+            [tagset("organic")],
+            tagset(), tagset(), tagset(), tagset("organic"), True,
+            tagset("organic"),
             id="T-008-single-input-intersect-equals-input",
         ),
         pytest.param(
-            [fs("frozen", "organic")],
-            fs(), fs("frozen"), fs(), fs(), True,
-            fs("organic"),
+            [tagset("frozen", "organic")],
+            tagset(), tagset("frozen"), tagset(), tagset(), True,
+            tagset("organic"),
             id="T-009-negation-removes-propagated-tag",
         ),
         pytest.param(
-            [fs("a"), fs("a")],
-            fs("b"), fs("a", "b"), fs(), fs("a"), True,
-            fs(),
+            [tagset("a"), tagset("a")],
+            tagset("b"), tagset("a", "b"), tagset(), tagset("a"), True,
+            tagset(),
             id="T-010-negation-beats-union-intersect-and-written",
         ),
         pytest.param(
-            [fs()],
-            fs(), fs("classic_cinnamon"), fs("classic_cinnamon"), fs("classic_cinnamon"), False,
-            fs("classic_cinnamon"),
+            [tagset()],
+            tagset(), tagset("classic_cinnamon"), tagset("classic_cinnamon"), tagset("classic_cinnamon"), False,
+            tagset("classic_cinnamon"),
             id="T-011-variants-cascade-ignore-negation-and-intersect",
         ),
         pytest.param(
-            [fs("organic"), fs("frozen")],
-            fs("peeled"), fs(), fs(), fs(), False,
-            fs("peeled"),
+            [tagset("x"), tagset()],
+            tagset(), tagset(), tagset("classic_cinnamon"), tagset("classic_cinnamon"), True,
+            tagset("x", "classic_cinnamon"),
+            id="T-011-variants-not-filtered-by-intersect-with-propagation-on",
+        ),
+        pytest.param(
+            [tagset("organic"), tagset("frozen")],
+            tagset("peeled"), tagset(), tagset(), tagset(), False,
+            tagset("peeled"),
             id="T-012-propagation-off-written-only",
         ),
     ],

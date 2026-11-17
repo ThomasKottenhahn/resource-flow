@@ -48,4 +48,4 @@ def combine_output_tags(
         intersect_part = common & intersect_tags
 
     result = (union_part | intersect_part | written) - negated
-    return frozenset(result | variant_tags)
+    return result | variant_tags
