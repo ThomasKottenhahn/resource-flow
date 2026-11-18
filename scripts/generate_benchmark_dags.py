@@ -4,6 +4,30 @@ import random
 import os
 from dataclasses import dataclass, field
 
+NUM_FLAGS = 4  # flag tags flag_0 .. flag_3 sprinkled on slot option defs; --intersect-ratio picks the intersect share
+WILDCARD_PREFIX = "?"  # a Process input named "?slot_i" is a wildcard slot input
+
+
+@dataclass
+class SlotOption:
+    name: str
+    cost: float
+    flags: list[str] = field(default_factory=list)
+
+    def render(self, tag: str) -> str:
+        tags = [tag, *self.flags, f"cost: {self.cost}"]
+        return f"def 1 piece {self.name} [{', '.join(tags)}];"
+
+
+@dataclass
+class Slot:
+    name: str  # slot_i
+    options: list[SlotOption] = field(default_factory=list)
+
+    @property
+    def tag(self) -> str:
+        return f"{self.name}_tag"
+
 @dataclass
 class Process:
     name: str
@@ -24,7 +48,9 @@ class Process:
         if self.inputs:
             input_strs = []
             for qty, name, base_cost in self.inputs:
-                if base_cost > 0:
+                if name.startswith(WILDCARD_PREFIX):
+                    input_strs.append(f"{qty} piece {name} [{name[1:]}_tag]")
+                elif base_cost > 0:
                     input_strs.append(f"{qty} piece {name} * [cost: {base_cost}]")
                 else:
                     input_strs.append(f"{qty} piece {name}")
@@ -91,17 +117,41 @@ def generate_dag(nodes_count, density):
         processes.append(process)
         
     # Unique resources
-    all_resources = list(set(all_resources))
+    all_resources = list(dict.fromkeys(all_resources))
         
     return processes, all_resources
 
-def generate_solvable_query(processes: list[Process], all_resources: list[str], num_to_query: int):
+def add_slots(processes: list[Process], num_slots: int, num_options: int) -> list[Slot]:
+    """Replace `num_slots` edge inputs of non-source processes with wildcard slots.
+
+    Each slot gets `num_options` option defs carrying random flag tags; option 0 is the one the solvable query assumes.
+    """
+    candidates = [(pi, ii) for pi, p in enumerate(processes)
+                  for ii, (_, name, _) in enumerate(p.inputs) if name.startswith("res_")]
+    if num_slots > len(candidates):
+        raise ValueError(f"--slots {num_slots} exceeds the {len(candidates)} wildcard-able inputs of this graph")
+    slots = []
+    for i, (pi, ii) in enumerate(random.sample(candidates, num_slots)):
+        slot = Slot(name=f"slot_{i}")
+        qty, _, base_cost = processes[pi].inputs[ii]
+        processes[pi].inputs[ii] = (qty, WILDCARD_PREFIX + slot.name, base_cost)
+        for j in range(num_options):
+            flags = [f"flag_{k}" for k in range(NUM_FLAGS) if random.random() < 0.5]
+            slot.options.append(SlotOption(name=f"{slot.name}_opt_{j}", cost=float(random.randint(1, 10)), flags=flags))
+        slots.append(slot)
+    return slots
+
+
+def generate_solvable_query(processes: list[Process], all_resources: list[str], num_to_query: int,
+                            slots: list[Slot] | None = None):
     chosen_resources = random.sample(all_resources, num_to_query)
     
     demands = {res: float(random.randint(1, 100)) for res in chosen_resources}
     
     required_resources = dict(demands)
     process_scales = {}
+    # a wildcard input is satisfied by option 0 of its slot
+    option_zero = {WILDCARD_PREFIX + sl.name: sl.options[0] for sl in slots or []}
     
     for i in range(len(processes) - 1, -1, -1):
         proc = processes[i]
@@ -115,6 +165,8 @@ def generate_solvable_query(processes: list[Process], all_resources: list[str], 
         if needed_scale > 0:
             process_scales[proc.name] = needed_scale
             for qty, res_name, base_cost in proc.inputs:
+                if res_name in option_zero:
+                    res_name = option_zero[res_name].name
                 required_resources[res_name] = required_resources.get(res_name, 0.0) + qty * needed_scale
 
     totals = {"cost": 0.0, "time": 0.0, "tagA": 0.0, "tagB": 0.0, "tagC": 0.0}
@@ -130,48 +182,122 @@ def generate_solvable_query(processes: list[Process], all_resources: list[str], 
         for qty, res_name, base_cost in proc.inputs:
             if base_cost > 0:
                 totals["cost"] += scale * base_cost
-                
-    return demands, totals
+            if res_name in option_zero:
+                totals["cost"] += scale * qty * option_zero[res_name].cost
 
-def main():
+    return demands, totals, process_scales
+
+
+def reachable_flags(processes: list[Process], process_scales: dict[str, float], slots: list[Slot],
+                    intersect: frozenset[str], resource: str) -> set[str]:
+    """Flag tags that `resource` carries when every slot on the computed path is bound to option 0.
+
+    Mirrors the propagation rule: union flags flow from any input, intersect flags only if all inputs carry them.
+    """
+    producers = {res: p for p in processes if p.name in process_scales for _, res in p.outputs}
+    option_flags = {sl.options[0].name: set(sl.options[0].flags) for sl in slots}
+    option_zero = {WILDCARD_PREFIX + sl.name: sl.options[0].name for sl in slots}
+    memo: dict[str, set[str]] = {}
+
+    def flags_of(res: str) -> set[str]:
+        if res in memo:
+            return memo[res]
+        if res in option_flags:
+            result = set(option_flags[res])
+        elif res in producers:
+            input_flags = [flags_of(option_zero.get(name, name)) for _, name, _ in producers[res].inputs]
+            union = set().union(*input_flags) - intersect
+            common = set.intersection(*input_flags) & intersect if input_flags else set()
+            result = union | common
+        else:
+            result = set()
+        memo[res] = result
+        return result
+
+    return flags_of(resource)
+
+def _unit_float(text: str) -> float:
+    value = float(text)
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"must be between 0.0 and 1.0, got {text}")
+    return value
+
+
+def _int_at_least(minimum: int):
+    def parse(text: str) -> int:
+        value = int(text)
+        if value < minimum:
+            raise argparse.ArgumentTypeError(f"must be >= {minimum}, got {text}")
+        return value
+    return parse
+
+
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Generate synthetic benchmark DAGs.")
     parser.add_argument("--nodes", type=int, required=True, help="Number of nodes (processes) in the DAG.")
     parser.add_argument("--density", type=float, required=True, help="Edge density (0.0 to 1.0).")
     parser.add_argument("--files", type=int, required=True, help="Number of files to generate.")
     parser.add_argument("--out", type=str, required=True, help="Output directory.")
     parser.add_argument("--num_queries", type=int, default=20, help="Maximum number of queries per file to generate.")
-    
-    args = parser.parse_args()
-    
+    parser.add_argument("--seed", type=int, default=None, help="Seed for reproducible output (default: random).")
+    parser.add_argument("--slots", type=_int_at_least(0), default=0, help="Number of wildcard slots to add (default 0).")
+    parser.add_argument("--options", type=_int_at_least(1), default=2, help="Bindings (defs) per slot (default 2).")
+    parser.add_argument("--intersect-ratio", type=_unit_float, default=0.0,
+                        help=f"Share (0.0 to 1.0) of the {NUM_FLAGS} flag tags declared with `intersect` (default 0).")
+
+    args = parser.parse_args(argv)
+
+    if args.seed is not None:
+        random.seed(args.seed)
+
     os.makedirs(args.out, exist_ok=True)
-    
+
     processes, all_resources = generate_dag(args.nodes, args.density)
-    base_dag_str = "\n\n".join(p.render() for p in processes)
-    
+    try:
+        slots = add_slots(processes, args.slots, args.options) if args.slots else []
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    header_parts = []
+    intersect = frozenset(f"flag_{k}" for k in range(round(args.intersect_ratio * NUM_FLAGS)))
+    if intersect:
+        header_parts.append(f"intersect {', '.join(sorted(intersect))};")
+    header_parts.extend(opt.render(slot.tag) for slot in slots for opt in slot.options)
+    header_parts.extend(p.render() for p in processes)
+    base_dag_str = "\n\n".join(header_parts)
+
     if not all_resources:
         all_resources = ["final_fallback"]
-        
+
     goal_types = ["cheapest", "fastest"]
-    
+
     for file_idx in range(args.files):
         file_path = os.path.join(args.out, f"benchmark_{args.nodes}_{args.density:.2f}_{file_idx+1}.rf")
         with open(file_path, "w") as f:
             f.write(base_dag_str)
             f.write("\n\n")
-            
+
             if args.files > 1:
                 fraction = file_idx / (args.files - 1)
                 num_to_query = int(1 + fraction * (args.num_queries - 1))
             else:
                 num_to_query = 1
-                
+
             num_to_query = max(1, min(num_to_query, len(all_resources)))
-            
-            demands, totals = generate_solvable_query(processes, all_resources, num_to_query)
-            
-            demand_strs = [f"{qty} piece {res}" for res, qty in demands.items()]
+
+            demands, totals, process_scales = generate_solvable_query(processes, all_resources, num_to_query, slots)
+
+            flag_choice = None
+            if slots and random.random() < 0.5:
+                options = [(res, flag) for res in demands
+                           for flag in sorted(reachable_flags(processes, process_scales, slots, intersect, res))]
+                if options:
+                    flag_choice = random.choice(options)
+
+            demand_strs = [f"{qty} piece {res}" + (f" [{flag_choice[1]}]" if flag_choice and flag_choice[0] == res else "")
+                           for res, qty in demands.items()]
             query_str = f"make {', '.join(demand_strs)};\n"
-            
+
             goal = goal_types[file_idx % len(goal_types)]
             query_conditions = [goal]
             
