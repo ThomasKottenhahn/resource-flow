@@ -1,5 +1,34 @@
-from .dag import DAG, DAGEdge
+import re
+from collections.abc import Iterable
+
+from .dag import DAG, QUERY_TARGET, DAGEdge
 from .models import Process, Quantity, Query, Resource
+
+_MERMAID_UNSAFE = re.compile(r"[^A-Za-z0-9_]")
+
+
+def _mermaid_safe(name: str) -> str:
+    """Replace characters Mermaid doesn't accept in node ids (e.g. `<`, `=` in expansion ids)."""
+    return _MERMAID_UNSAFE.sub("_", name)
+
+
+def _unique_ids(bases: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """Map each process name to its base id, suffixing `_2`, `_3`, ... on collisions."""
+    ids: dict[str, str] = {}
+    used: set[str] = set()
+    for name, base in bases:
+        candidate, n = base, 2
+        while candidate in used:
+            candidate = f"{base}_{n}"
+            n += 1
+        used.add(candidate)
+        ids[name] = candidate
+    return ids
+
+
+def _tag_list(tags: Iterable[str], negated: Iterable[str] = ()) -> list[str]:
+    """Sorted display tags without `basic`, followed by sorted `!tag` negations."""
+    return sorted(set(tags) - {"basic"}) + [f"!{t}" for t in sorted(negated)]
 
 
 class Visualizer:
@@ -22,6 +51,9 @@ class Visualizer:
         self.surplus = surplus
         self.basic_resources = basic_resources
         self.query = query
+        processes = dag.processes
+        self._mermaid_ids = _unique_ids((p.name, _mermaid_safe(p.name)) for p in processes)
+        self._json_ids = _unique_ids((p.name, p.template_name) for p in processes)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -57,15 +89,73 @@ class Visualizer:
             if self.dag._is_basic_edge(edge)
         }
 
-    def _matches_tags(self, required: Resource, provided: Resource) -> bool:
-        """Check if a provided resource satisfies the required resource's tags."""
-        req_tags = required.tags - {"basic"}
-        prov_tags = provided.tags - {"basic"}
-        if not req_tags.issubset(prov_tags):
-            return False
-        if not required.negated_tags.isdisjoint(prov_tags):
-            return False
-        return True
+    def _mermaid_id(self, proc: Process) -> str:
+        """Unique Mermaid node id: the process name with characters outside `[A-Za-z0-9_]` replaced."""
+        return self._mermaid_ids.get(proc.name) or _mermaid_safe(proc.name)
+
+    def _json_id(self, proc: Process) -> str:
+        """Unique JSON graph node id: the template name, numbered when several expansions share it."""
+        return self._json_ids.get(proc.name) or proc.template_name
+
+    def _input_edge(self, proc: Process, res: Resource) -> DAGEdge | None:
+        """Return the edge delivering `res` into `proc`, if the DAG has one."""
+        return next(
+            (e for e in self.dag.edges if e.targets(proc) and e.resource.name == res.name), None
+        )
+
+    def _edges_from(self, proc: Process, res: Resource) -> list[DAGEdge]:
+        """Return every edge carrying `res` out of `proc`."""
+        return [
+            e
+            for e in self.dag.edges
+            if isinstance(e.source, Process)
+            and e.source.name == proc.name
+            and e.resource.name == res.name
+        ]
+
+    def _output_edge(self, proc: Process, res: Resource) -> DAGEdge | None:
+        """Return the edge whose tags describe `res` leaving `proc`.
+
+        All edges of one output carry the same real tags, but an output may also have
+        unannotated edges, so prefer an annotated one, then the query edge.
+        """
+        candidates = self._edges_from(proc, res)
+        candidates.sort(key=lambda e: (not e.tags, e.target != QUERY_TARGET))
+        return candidates[0] if candidates else None
+
+    def _is_query_output(self, proc: Process, res_out: Resource) -> bool:
+        """True if the DAG has an edge from `proc` delivering `res_out` to the query."""
+        return any(e.target == QUERY_TARGET for e in self._edges_from(proc, res_out))
+
+    def _produced_by_dag(self, q_res: Resource) -> bool:
+        """True if some process in the DAG delivers the query target `q_res`."""
+        return any(
+            self._is_query_output(proc, res_out)
+            for proc in self.dag.processes
+            for _, res_out in proc.out
+            if res_out.name == q_res.name
+        )
+
+    def _input_tags(self, proc: Process, res: Resource) -> list[str]:
+        """Real tags of the flow into `proc`, plus `!tag` for the requirement's negations.
+
+        Negations stay on inputs because they are part of the requirement. Without an
+        annotated edge (old DAGs) the written tags are shown instead.
+        """
+        edge = self._input_edge(proc, res)
+        tags = edge.tags if edge is not None and edge.tags else res.tags
+        return _tag_list(tags, res.negated_tags)
+
+    def _output_tags(self, proc: Process, res: Resource) -> list[str]:
+        """Real tags of the flow out of `proc`; falls back to the written tags without an annotated edge.
+
+        An output's written `!tag` removes a tag during propagation, so the real tags
+        already reflect it and only they are listed.
+        """
+        edge = self._output_edge(proc, res)
+        if edge is not None and edge.tags:
+            return _tag_list(edge.tags)
+        return _tag_list(res.tags, res.negated_tags)
 
     # ------------------------------------------------------------------
     # Public API
@@ -195,7 +285,7 @@ class Visualizer:
                 tools_str = "using " + ", ".join(str(t) for t in sorted(proc.tools, key=lambda x: x.name))
                 node_parts.append(tools_str)
             label = "\\n".join(node_parts)
-            lines.append(f'    {proc.name}["{label}"]')
+            lines.append(f'    {self._mermaid_id(proc)}["{label}"]')
 
         supplier_nodes: set[str] = set()
 
@@ -240,34 +330,26 @@ class Visualizer:
                 source = self._find_source_process(res_in, proc)
                 if source is not None:
                     lines.append(
-                        f'    {source.name} -->|"{scaled_qty.val:.2f} {scaled_qty.unit} {res_in.name}{res_tags_str}"| {proc.name}'
+                        f'    {self._mermaid_id(source)} -->|"{scaled_qty.val:.2f} {scaled_qty.unit} {res_in.name}{res_tags_str}"| {self._mermaid_id(proc)}'
                     )
                 else:
                     lines.append(
-                        f'    basic_{res_in.name} -->|"{scaled_qty.val:.2f} {scaled_qty.unit} {res_in.name}{res_tags_str}"| {proc.name}'
+                        f'    basic_{res_in.name} -->|"{scaled_qty.val:.2f} {scaled_qty.unit} {res_in.name}{res_tags_str}"| {self._mermaid_id(proc)}'
                     )
 
             for qty_out, res_out in proc.out:
-                if any(
-                    res_out.name == q_res.name and self._matches_tags(q_res, res_out)
-                    for _, q_res in self.query.query
-                ):
+                if self._is_query_output(proc, res_out):
                     scaled_qty = qty_out * scale
                     res_tags_str = self._format_resource_tags(res_out)
                     lines.append(
-                        f'    {proc.name} -->|"{scaled_qty.val:.2f} {scaled_qty.unit} {res_out.name}{res_tags_str}"| Query'
+                        f'    {self._mermaid_id(proc)} -->|"{scaled_qty.val:.2f} {scaled_qty.unit} {res_out.name}{res_tags_str}"| Query'
                     )
 
         for q_qty, q_res in sorted(self.query.query, key=lambda item: item[1].name):
-            source = self._find_source_process(q_res, "Query")  # no consumer for query targets
+            source = self._find_source_process(q_res, QUERY_TARGET)  # no consumer for query targets
             if q_res.basic or source is None:
                 # check if any process in dag produces this
-                produced_by_dag = any(
-                    any(res_out.name == q_res.name and self._matches_tags(q_res, res_out)
-                        for _, res_out in proc.out)
-                    for proc in processes
-                )
-                if not produced_by_dag:
+                if not self._produced_by_dag(q_res):
                     res_tags_str = self._format_resource_tags(q_res)
                     lines.append(
                         f'    basic_{q_res.name} -->|"{q_qty.val:.2f} {q_qty.unit} {q_res.name}{res_tags_str}"| Query'
@@ -300,7 +382,7 @@ class Visualizer:
             scale = process_scales[proc.name]
             step = {
                 "step": i,
-                "process": proc.name,
+                "process": proc.template_name,
                 "scale": scale,
                 "cost": proc.cost,
                 "time": proc.time * scale,
@@ -319,7 +401,7 @@ class Visualizer:
                     "quantity": scaled_qty.val,
                     "unit": scaled_qty.unit,
                     "is_basic": is_basic,
-                    "tags": sorted(list(res.tags - {"basic"})) + [f"!{t}" for t in sorted(res.negated_tags)]
+                    "tags": self._input_tags(proc, res)
                 })
             for qty, res in proc.out:
                 scaled_qty = qty * scale
@@ -334,7 +416,7 @@ class Visualizer:
                     "name": res.name,
                     "quantity": scaled_qty.val,
                     "unit": scaled_qty.unit,
-                    "tags": sorted(list(res.tags - {"basic"})) + [f"!{t}" for t in sorted(res.negated_tags)],
+                    "tags": self._output_tags(proc, res),
                     "surplus": surplus_val
                 })
             plan.append(step)
@@ -359,7 +441,7 @@ class Visualizer:
                 "quantity": qty.val,
                 "unit": qty.unit,
                 "cost": cost_val,
-                "tags": sorted(list(basic_res.tags - {"basic"})) + [f"!{t}" for t in sorted(basic_res.negated_tags)] if basic_res else []
+                "tags": _tag_list(basic_res.tags, basic_res.negated_tags) if basic_res else []
             })
         result["basic_resources"] = supplier_groups
         
@@ -373,7 +455,7 @@ class Visualizer:
         for proc in processes:
             scale = process_scales[proc.name]
             nodes.append({
-                "id": proc.name,
+                "id": self._json_id(proc),
                 "type": "process",
                 "name": proc.original_label,
                 "scale": scale,
@@ -404,7 +486,7 @@ class Visualizer:
                     "quantity": qty.val,
                     "unit": qty.unit,
                     "cost": cost_val,
-                    "tags": sorted(list(res.tags - {"basic"})) + [f"!{t}" for t in sorted(res.negated_tags)] if res else []
+                    "tags": _tag_list(res.tags, res.negated_tags) if res else []
                 })
             else:
                 nodes.append({
@@ -414,7 +496,7 @@ class Visualizer:
                     "quantity": 0.0,
                     "unit": "piece",
                     "cost": 0.0,
-                    "tags": sorted(list(res.tags - {"basic"})) + [f"!{t}" for t in sorted(res.negated_tags)] if res else []
+                    "tags": _tag_list(res.tags, res.negated_tags) if res else []
                 })
                 
             if supplier:
@@ -441,7 +523,7 @@ class Visualizer:
                 "name": res.name,
                 "quantity": qty.val,
                 "unit": qty.unit,
-                "tags": sorted(list(res.tags - {"basic"})) + [f"!{t}" for t in sorted(res.negated_tags)]
+                "tags": _tag_list(res.tags, res.negated_tags)
             })
         nodes.append({
             "id": "Query",
@@ -454,44 +536,39 @@ class Visualizer:
             for qty_in, res_in in proc.inp:
                 scaled_qty = qty_in * scale
                 source = self._find_source_process(res_in, proc)
-                source_id = source.name if source is not None else f"basic_{res_in.name}"
+                source_id = self._json_id(source) if source is not None else f"basic_{res_in.name}"
                 edges.append({
                     "source": source_id,
-                    "target": proc.name,
+                    "target": self._json_id(proc),
                     "resource": res_in.name,
                     "quantity": scaled_qty.val,
                     "unit": scaled_qty.unit,
-                    "tags": sorted(list(res_in.tags - {"basic"})) + [f"!{t}" for t in sorted(res_in.negated_tags)]
+                    "tags": self._input_tags(proc, res_in)
                 })
                 
             for qty_out, res_out in proc.out:
-                if any(res_out.name == q_res.name and self._matches_tags(q_res, res_out) for _, q_res in self.query.query):
+                if self._is_query_output(proc, res_out):
                     scaled_qty = qty_out * scale
                     edges.append({
-                        "source": proc.name,
+                        "source": self._json_id(proc),
                         "target": "Query",
                         "resource": res_out.name,
                         "quantity": scaled_qty.val,
                         "unit": scaled_qty.unit,
-                        "tags": sorted(list(res_out.tags - {"basic"})) + [f"!{t}" for t in sorted(res_out.negated_tags)]
+                        "tags": self._output_tags(proc, res_out)
                     })
                     
         for q_qty, q_res in sorted(self.query.query, key=lambda item: item[1].name):
-            source = self._find_source_process(q_res, "Query")
+            source = self._find_source_process(q_res, QUERY_TARGET)
             if q_res.basic or source is None:
-                produced_by_dag = any(
-                    any(res_out.name == q_res.name and self._matches_tags(q_res, res_out)
-                        for _, res_out in proc.out)
-                    for proc in processes
-                )
-                if not produced_by_dag:
+                if not self._produced_by_dag(q_res):
                     edges.append({
                         "source": f"basic_{q_res.name}",
                         "target": "Query",
                         "resource": q_res.name,
                         "quantity": q_qty.val,
                         "unit": q_qty.unit,
-                        "tags": sorted(list(q_res.tags - {"basic"})) + [f"!{t}" for t in sorted(q_res.negated_tags)]
+                        "tags": _tag_list(q_res.tags, q_res.negated_tags)
                     })
                     
         result["graph"] = {
