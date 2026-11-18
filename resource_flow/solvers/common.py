@@ -1,13 +1,89 @@
-"""Scaling and goal-scoring pieces shared by the exact and the local search solver."""
+"""Preparation, scaling and goal-scoring pieces shared by the exact and the local search solver."""
 from __future__ import annotations
 import math
+import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from ..dag import DAG, DAGEdge, DAGNode
-from ..models import BasicResourceDef, Process, Quantity, Query, Resource
+from .. import variants
+from ..dag import DAG, DAGEdge, DAGNode, QUERY_TARGET
+from ..models import BasicResourceDef, ProgramContext, Process, Quantity, Query, Resource
+from ..variants import ExpansionResult
 
 TagMatcher = Callable[[Resource, Resource], bool]
+
+Wiring = dict[tuple[str | None, Resource], str]
+"""Pinned feeds of one candidate: (consumer process name, or None for the query; requirement) -> producer name.
+
+A requirement missing from the wiring is fed by any producer whose output the
+tag matcher accepts (see `feeds_requirement`).
+"""
+
+
+def feeds_requirement(
+    matches: TagMatcher,
+    wiring: Wiring,
+    producer: Process,
+    output: Resource,
+    consumer: str | None,
+    requirement: Resource,
+) -> bool:
+    """Does `output` of `producer` feed `requirement` of `consumer` (None = the query)?
+
+    A pinned requirement is fed by its pinned producer only; any other one by
+    every output of the same name that `matches` accepts.
+    """
+    if output.name != requirement.name:
+        return False
+    pinned = wiring.get((consumer, requirement))
+    if pinned is not None:
+        return producer.name == pinned
+    return matches(requirement, output)
+
+
+@dataclass(frozen=True)
+class PreparedProgram:
+    """A program ready to solve: process templates expanded once, plus the tag flags."""
+    processes: list[Process]                  # expanded
+    defs: list[BasicResourceDef | Resource]   # the legacy constructor also accepts plain resources
+    query: Query
+    intersect_tags: frozenset[str]
+    propagation: bool
+    expansion: ExpansionResult
+
+    @property
+    def variant_tags(self) -> frozenset[str]:
+        """Every variant value an expansion carries; matched strictly by the solvers."""
+        return frozenset(v for p in self.expansion.processes for _, v in p.assignment)
+
+
+def prepare_parts(
+    processes: Iterable[Process],
+    query: Query,
+    defs: list[BasicResourceDef | Resource] | None = None,
+    intersect_tags: frozenset[str] = frozenset(),
+    propagation: bool = True,
+) -> PreparedProgram:
+    """Expand the templates once and write expansion warnings to stderr."""
+    defs = list(defs or [])
+    basic_defs = [d for d in defs if isinstance(d, BasicResourceDef)]
+    expansion = variants.expand(list(processes), basic_defs, propagation)
+    for warning in expansion.warnings:
+        print(warning, file=sys.stderr)
+    return PreparedProgram(
+        processes=list(expansion.processes),
+        defs=defs,
+        query=query,
+        intersect_tags=frozenset(intersect_tags),
+        propagation=propagation,
+        expansion=expansion,
+    )
+
+
+def prepare(ctx: ProgramContext) -> PreparedProgram:
+    """Prepare a parsed program for solving."""
+    return prepare_parts(ctx.processes, ctx.query, ctx.defs, ctx.intersect_tags, ctx.propagation)
 
 ScaledCandidate = tuple[
     DAG, list[Process], dict[str, Resource], dict[str, float], dict[str, Quantity], dict[str, Quantity]
@@ -23,14 +99,6 @@ class SolveContext:
     matches_tags: TagMatcher
 
 
-def _find_producer_in(ctx: SolveContext, res: Resource, procs: list[Process]) -> Process | None:
-    for p in procs:
-        for _, out_res in p.out:
-            if out_res.name == res.name and ctx.matches_tags(res, out_res):
-                return p
-    return None
-
-
 def _default_basic(ctx: SolveContext, name: str) -> Resource | None:
     global_res_list = ctx.basic_resources.get(name, [])
     return next((r for r in global_res_list if r.cost > 0), global_res_list[0] if global_res_list else None)
@@ -42,15 +110,27 @@ def build_dag_from_solution(
     process_scales: dict[str, float],
     demands: dict[str, Quantity],
     dag_basic_resources: dict[str, Resource],
+    wiring: Wiring | None = None,
 ) -> DAG:
-    """Construct a DAG with nodes (process + scale) and edges (resource flows)."""
+    """Construct a DAG with nodes (process + scale) and edges (resource flows).
+
+    Each requirement is fed by its first feeding producer (see `feeds_requirement`).
+    """
+    wiring = wiring or {}
     nodes = [DAGNode(process=p, scale=process_scales[p.name]) for p in processes]
     edges: list[DAGEdge] = []
 
     for proc in processes:
         scale = process_scales[proc.name]
         for qty_in, res_in in proc.inp:
-            source = _find_producer_in(ctx, res_in, processes)
+            source = next(
+                (
+                    p
+                    for p in processes
+                    if any(feeds_requirement(ctx.matches_tags, wiring, p, out, proc.name, res_in) for _, out in p.out)
+                ),
+                None,
+            )
             if source is not None and source != proc:
                 edges.append(DAGEdge(source=source, target=proc, resource=res_in, quantity=qty_in * scale))
 
@@ -68,10 +148,10 @@ def build_dag_from_solution(
         scale = process_scales[proc.name]
         for qty_out, res_out in proc.out:
             if any(
-                res_out.name == q_res.name and ctx.matches_tags(q_res, res_out)
+                feeds_requirement(ctx.matches_tags, wiring, proc, res_out, None, q_res)
                 for _, q_res in ctx.query.query
             ):
-                edges.append(DAGEdge(source=proc, target="Query", resource=res_out, quantity=qty_out * scale))
+                edges.append(DAGEdge(source=proc, target=QUERY_TARGET, resource=res_out, quantity=qty_out * scale))
 
     return DAG(nodes=nodes, edges=edges)
 
@@ -80,6 +160,7 @@ def scale_topology(
     ctx: SolveContext,
     processes: list[Process],
     basic_reqs: dict[str, Resource],
+    wiring: Wiring | None = None,
 ) -> tuple[DAG, dict[str, float], dict[str, Quantity], dict[str, Quantity]]:
     """Calculate scale factors for all processes in the topology and construct its fully scaled DAG."""
     demands: dict[str, Quantity] = {}
@@ -160,7 +241,7 @@ def scale_topology(
                     surplus[name] = excess
                 demands[name] = actual_qty
 
-    dag = build_dag_from_solution(ctx, processes, process_scales, demands, basic_reqs)
+    dag = build_dag_from_solution(ctx, processes, process_scales, demands, basic_reqs, wiring)
     return dag, process_scales, demands, surplus
 
 
