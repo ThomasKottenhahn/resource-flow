@@ -10,5 +10,5 @@ mod sauces [vegan] at LocalMarket {
 
     make_cheese_sauce: 
         250 g tomatoes, 50 g cheese 
-        -> 300 g cheese_sauce;
+        -> 300 g cheese_sauce [!vegan];
 }

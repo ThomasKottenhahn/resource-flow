@@ -15,6 +15,6 @@ rise_sourdough [time: 4 h]:
     900 g dough [sourdough] -> 900 g dough [risen];
 
 bake [time: 20 min]: 
-    800 g dough [risen] -> 700 g artisan_bread;
+    800 g dough [risen] -> 700 g artisan_bread [!risen];
 
 [time <= 45 min, cheapest] make 700 g artisan_bread;

@@ -67,9 +67,9 @@ Incompatible conversions, like mixing mass (`g`) and volume (`ml`) for the same 
 Tags label resources with properties. The solver uses tags to choose the right process path. Here's a stir-fry recipe where vegetables arrive frozen and must be thawed before cooking:
 
 ```text
-thaw: 300 g vegetables * [frozen] -> 300 g vegetables;
+thaw: 300 g vegetables * [frozen] -> 300 g vegetables [!frozen];
 chop: 300 g vegetables [!frozen] -> 280 g vegetables [chopped];
-stir_fry: 280 g vegetables [chopped], 15 ml oil * -> 280 g stir_fry;
+stir_fry: 280 g vegetables [chopped], 15 ml oil * -> 280 g stir_fry [!chopped];
 
 make 280 g stir_fry;
 ```
@@ -231,7 +231,7 @@ Some processes require equipment that isn't consumed. These non-consumable requi
 chop: 300 g vegetables * -> 280 g vegetables [chopped] with 1 knife;
 peel: 200 g potatoes * -> 180 g potatoes [peeled] with 1 knife;
 boil: 280 g vegetables [chopped], 180 g potatoes [peeled], 500 ml water *
-    -> 900 ml soup;
+    -> 900 ml soup [!chopped, !peeled];
 
 make 900 ml soup using 1 knife;
 ```
@@ -301,7 +301,7 @@ mod sauces [vegan] {
     make_sauce: 250 g tomatoes -> 250 g tomato_sauce;
     
     def 50 g cheese [!vegan];
-    make_cheese_sauce: 250 g tomatoes, 50 g cheese -> 300 g cheese_sauce;
+    make_cheese_sauce: 250 g tomatoes, 50 g cheese -> 300 g cheese_sauce [!vegan];
 }
 
 use sauces;

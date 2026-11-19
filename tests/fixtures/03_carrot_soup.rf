@@ -8,6 +8,6 @@ roast_peelings [time: 15 min]:
 
 simmer_soup [time: 20 min]: 
     400 g carrots [peeled, organic], 500 ml vegetable_stock * [cost: 1.50] 
-    -> 700 g carrot_soup;
+    -> 700 g carrot_soup [!peeled];
 
 make 700 g carrot_soup, 100 g roasted_peelings using 1 knife;

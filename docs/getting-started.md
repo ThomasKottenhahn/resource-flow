@@ -28,7 +28,7 @@ Create a file named `salad.rf`:
 slice_tomatoes: 200 g tomatoes * -> 200 g tomatoes [sliced];
 chop_lettuce: 100 g lettuce * -> 100 g lettuce [chopped];
 make_dressing: 15 ml olive_oil *, 5 ml lemon_juice * -> 20 ml dressing;
-mix_salad: 200 g tomatoes [sliced], 100 g lettuce [chopped], 20 ml dressing -> 320 g salad;
+mix_salad: 200 g tomatoes [sliced], 100 g lettuce [chopped], 20 ml dressing -> 320 g salad [!sliced, !chopped];
 
 make 320 g salad;
 ```

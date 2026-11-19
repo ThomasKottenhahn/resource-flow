@@ -119,13 +119,11 @@ def test_t008_too_many_slots(tmp_path):
     assert exc.value.code == 2
 
 
-# T-009: until ticket 07 the solver neither expands wildcards nor propagates flags to outputs. The `off` case binds
-# every slot to option 0 by hand (the binding the generator guarantees solvable) and drops the query flags. The `on`
-# case uses the real wildcards and is a strict xfail: every seed below emits a flag query, so it must pass once 07 lands.
+# T-009: the `off` case binds every slot to option 0 by hand (the binding the generator guarantees solvable) and drops
+# the query flags. The `on` case uses the real wildcards: every seed below emits a flag query.
 @pytest.mark.parametrize(
     "propagation",
-    ["off", pytest.param("on", marks=pytest.mark.xfail(
-        reason="ticket 07: the solver does not propagate flag tags to outputs yet", raises=ValueError, strict=True))],
+    ["off", "on"],
     ids=["T-009-propagation-off", "T-009-propagation-on"],
 )
 @pytest.mark.parametrize("seed", [1, 2, 3])
