@@ -3,9 +3,33 @@ from contextlib import redirect_stdout
 import io
 from pathlib import Path
 import sys
+from .models import ProgramContext
 from .parser import RecipeParser
 from .solvers import RecipeSolver
+from .variants_report import build_report, render_json, render_text
 from .visualization import Visualizer
+
+
+def _output_file(output: str, filename: str) -> Path:
+    """Where `-o` sends a file: `filename` inside a directory, else `<prefix>_<filename>`."""
+    output_path = Path(output)
+    if output.endswith("/") or output.endswith("\\") or output_path.is_dir():
+        output_path.mkdir(parents=True, exist_ok=True)
+        return output_path / filename
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    return output_path.with_name(f"{output_path.name}_{filename}")
+
+
+def _run_variants(ctx: ProgramContext, args: argparse.Namespace) -> None:
+    """Variants mode: list the product's variants (and price them when a quantity is given)."""
+    report = build_report(ctx, args.variants, args.time_unit)
+    text, extension = (render_json(report), "json") if args.json else (render_text(report), "txt")
+    if not args.output:
+        print(text)
+        return
+    out_file = _output_file(args.output, f"variants.{extension}")
+    out_file.write_text(text, encoding="utf-8")
+    print(f"Variants saved to: {out_file}")
 
 
 def main() -> None:
@@ -30,11 +54,21 @@ def main() -> None:
         action="store_true",
         help="Output the execution plan and graph as a machine-readable JSON structure.",
     )
+    parser.add_argument(
+        "--variants",
+        metavar="ARG",
+        help='List the variants of a product instead of solving, e.g. "10 bun [organic]". '
+        "With a quantity, also report the cost and time of the cheapest and fastest plan of each variant.",
+    )
     args = parser.parse_args()
 
     try:
         recipe_parser = RecipeParser()
         ctx = recipe_parser.parse_file(args.input)
+
+        if args.variants is not None:
+            _run_variants(ctx, args)
+            return
 
         solver = RecipeSolver(ctx)
         dag = solver.solve()
@@ -42,20 +76,7 @@ def main() -> None:
         if args.json:
             json_text = viz.generate_json(time_unit=args.time_unit)
             if args.output:
-                output_path = Path(args.output)
-                is_dir = (
-                    args.output.endswith("/")
-                    or args.output.endswith("\\")
-                    or output_path.is_dir()
-                )
-                if is_dir:
-                    output_path.mkdir(parents=True, exist_ok=True)
-                    json_file = output_path / "plan.json"
-                else:
-                    if output_path.parent:
-                        output_path.parent.mkdir(parents=True, exist_ok=True)
-                    json_file = output_path.with_name(f"{output_path.name}_plan.json")
-                
+                json_file = _output_file(args.output, "plan.json")
                 json_file.write_text(json_text, encoding="utf-8")
                 print(f"JSON Plan saved to: {json_file}")
             else:
@@ -69,22 +90,8 @@ def main() -> None:
                     viz.print_plan(time_unit=args.time_unit)
                 plan_text = plan_stream.getvalue()
 
-                output_path = Path(args.output)
-                is_dir = (
-                    args.output.endswith("/")
-                    or args.output.endswith("\\")
-                    or output_path.is_dir()
-                )
-
-                if is_dir:
-                    output_path.mkdir(parents=True, exist_ok=True)
-                    plan_file = output_path / "plan.txt"
-                    mermaid_file = output_path / "flow.mermaid"
-                else:
-                    if output_path.parent:
-                        output_path.parent.mkdir(parents=True, exist_ok=True)
-                    plan_file = output_path.with_name(f"{output_path.name}_plan.txt")
-                    mermaid_file = output_path.with_name(f"{output_path.name}_flow.mermaid")
+                plan_file = _output_file(args.output, "plan.txt")
+                mermaid_file = _output_file(args.output, "flow.mermaid")
 
                 plan_file.write_text(plan_text, encoding="utf-8")
                 mermaid_file.write_text(mermaid_text, encoding="utf-8")
