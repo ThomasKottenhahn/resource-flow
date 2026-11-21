@@ -5,9 +5,11 @@ from pathlib import Path
 import sys
 from .models import ProgramContext
 from .parser import RecipeParser
-from .solvers import RecipeSolver
+from .solvers import LocalSearchSolver, RecipeSolver, Solver
 from .variants_report import build_report, render_json, render_text
 from .visualization import Visualizer
+
+SOLVERS: dict[str, type[Solver]] = {"exact": RecipeSolver, "local": LocalSearchSolver}
 
 
 def _output_file(output: str, filename: str) -> Path:
@@ -22,7 +24,7 @@ def _output_file(output: str, filename: str) -> Path:
 
 def _run_variants(ctx: ProgramContext, args: argparse.Namespace) -> None:
     """Variants mode: list the product's variants (and price them when a quantity is given)."""
-    report = build_report(ctx, args.variants, args.time_unit)
+    report = build_report(ctx, args.variants, args.time_unit, solver_cls=SOLVERS[args.solver])
     text, extension = (render_json(report), "json") if args.json else (render_text(report), "txt")
     if not args.output:
         print(text)
@@ -60,6 +62,13 @@ def main() -> None:
         help='List the variants of a product instead of solving, e.g. "10 bun [organic]". '
         "With a quantity, also report the cost and time of the cheapest and fastest plan of each variant.",
     )
+    parser.add_argument(
+        "--solver",
+        default="exact",
+        choices=list(SOLVERS),
+        help="exact (default): search every plan and return the optimum. "
+        "local: faster heuristic local search; always valid, possibly not optimal.",
+    )
     args = parser.parse_args()
 
     try:
@@ -70,7 +79,7 @@ def main() -> None:
             _run_variants(ctx, args)
             return
 
-        solver = RecipeSolver(ctx)
+        solver = SOLVERS[args.solver](ctx)
         dag = solver.solve()
         viz = Visualizer(dag, solver.final_demands, solver.final_surplus, solver.basic_resources, solver.query)
         if args.json:

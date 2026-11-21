@@ -7,7 +7,7 @@ Resource Flow provides the command-line utility `rflow` for parsing, solving, an
 ## Usage Syntax
 
 ```bash
-rflow <file_path> [-o <output>] [--json] [--time-unit s|min|h] [--variants "<arg>"]
+rflow <file_path> [-o <output>] [--json] [--time-unit s|min|h] [--variants "<arg>"] [--solver exact|local]
 ```
 
 ### Options
@@ -18,6 +18,7 @@ rflow <file_path> [-o <output>] [--json] [--time-unit s|min|h] [--variants "<arg
 | `--json` | | Print or export the result as machine-readable JSON instead of text and Mermaid. |
 | `--time-unit` | | Time unit for the execution metrics: `s`, `min` (default) or `h`. |
 | `--variants` | | List the variants of a product instead of solving the file's `make` statements. See [Listing variants](#listing-variants). |
+| `--solver` | | `exact` (default) or `local`. Picks the solver for the plan and for `--variants`. See [Choosing a solver](#choosing-a-solver). |
 | `--help` | `-h` | Show help message and exit. |
 
 ---
@@ -43,6 +44,19 @@ rflow examples/05_tomato_pasta.rf -o ./build
 Generated files:
 - **`./build/plan.txt`**: Detailed process execution schedule, scaled input quantities, and aggregated costs.
 - **`./build/flow.mermaid`**: Mermaid TD flowchart string.
+
+### Choosing a solver
+
+```bash
+rflow examples/13_cinnamon_buns.rf --solver local
+rflow examples/13_cinnamon_buns.rf --variants "10 bun [organic]" --solver local
+```
+
+- **`exact`** (the default) searches every candidate plan and returns the best one for the goals. Its run time can grow exponentially on large recipe graphs.
+- **`local`** is a faster heuristic. It builds a plan greedily, solving each ingredient as its own small query, then improves the whole plan by swapping one producer, supplier or variant at a time. It stops when no swap helps, or after 10,000 tried plans, with a warning on stderr.
+- **`local` is heuristic but always valid.** Its plan meets every tag requirement, relational goal and tool limit, but it may cost more or take longer than the `exact` optimum.
+- **When `local` finds no valid plan**, it fails with `No solution found by local search; try --solver exact`. A plan may still exist: a heuristic can't prove there is none, so run `--solver exact` to check.
+- Any other value is rejected with a usage error (exit code 2).
 
 ### Listing variants
 

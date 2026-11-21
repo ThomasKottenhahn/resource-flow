@@ -300,9 +300,10 @@ mill: 1 kg grain -> 1 kg flour;
 
 def test_t017_an_invalid_greedy_plan_is_never_returned(parser):
     # `organic` is a union tag here: one input would do, so it isn't pushed down
-    # and phase 1 buys the cheaper non-organic grain. Phase 2 (ticket 14) repairs this.
+    # and phase 1 buys the cheaper non-organic grain. `max_evaluations=0` keeps
+    # phase 2 from scoring any neighbour; phase 2 repairs this (ticket 14, T-006).
     with pytest.raises(ValueError, match=r"^No solution found by local search; try --solver exact$"):
-        solve(parse(parser, UNION_ORGANIC))
+        LocalSearchSolver(parse(parser, UNION_ORGANIC), max_evaluations=0).solve()
     # A plan exists; the heuristic just didn't find it.
     assert cost(RecipeSolver(parse(parser, UNION_ORGANIC)).solve()) == 2.0
 
