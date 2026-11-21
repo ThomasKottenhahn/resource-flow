@@ -293,19 +293,22 @@ def test_t016_solving_twice_gives_identical_json(parser):
 UNION_ORGANIC = """
 def 1 kg grain [organic, cost: 2] at Biomarkt;
 def 1 kg grain [cost: 1] at Lidl;
-mill: 1 kg grain -> 1 kg flour;
+def 1 l water [organic, cost: 3] at Biomarkt;
+def 1 l water [cost: 0.5] at Lidl;
+mill: 1 kg grain, 1 l water -> 1 kg flour;
 [cheapest] make 1 kg flour [organic];
 """
 
 
 def test_t017_an_invalid_greedy_plan_is_never_returned(parser):
-    # `organic` is a union tag here: one input would do, so it isn't pushed down
-    # and phase 1 buys the cheaper non-organic grain. `max_evaluations=0` keeps
-    # phase 2 from scoring any neighbour; phase 2 repairs this (ticket 14, T-006).
+    # `organic` is a union tag here and either input could bring it in, so it
+    # isn't pushed down: phase 1 buys the cheaper non-organic grain and water.
+    # `max_evaluations=0` keeps phase 2 from scoring any neighbour; phase 2
+    # repairs this (ticket 14, T-006).
     with pytest.raises(ValueError, match=r"^No solution found by local search; try --solver exact$"):
         LocalSearchSolver(parse(parser, UNION_ORGANIC), max_evaluations=0).solve()
     # A plan exists; the heuristic just didn't find it.
-    assert cost(RecipeSolver(parse(parser, UNION_ORGANIC)).solve()) == 2.0
+    assert cost(RecipeSolver(parse(parser, UNION_ORGANIC)).solve()) == 2.5
 
 
 def test_t017_negated_union_tags_are_pushed_to_the_inputs(parser):

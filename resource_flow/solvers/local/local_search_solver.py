@@ -21,8 +21,10 @@ the input sub-queries, unless the chosen output writes (or negates) them.
 That covers required intersect tags (an output carries them only if all inputs
 do) and negated non-intersect tags (any input carrying one passes it on).
 Required union tags are not pushed: one input is enough, and which one is a
-choice phase 1 doesn't make. Suppliers propagate nothing, so they are matched
-against a sub-query strictly, by their written tags.
+choice phase 1 doesn't make. The exception is a union tag that only one input
+can ever carry (see `_carriers`): it is pushed to that input, and a producer
+none of whose inputs can carry it is skipped. Suppliers propagate nothing, so
+they are matched against a sub-query strictly, by their written tags.
 """
 from __future__ import annotations
 
@@ -243,6 +245,8 @@ class LocalSearchSolver(Solver):
             for name in sorted({res.name for _, res in p.out}):
                 self._producers_of.setdefault(name, []).append(p)
 
+        self._carriers: dict[str, frozenset[str]] = {}
+        """Per flag tag: the resource names that can ever carry it (see `_carriers_of`)."""
         self._memo: dict[SubQueryKey, tuple[float, Choice | None]] = {}
         self._active: set[SubQueryKey] = set()
         self._active_procs: dict[str, SubQueryKey | None] = {}
@@ -379,6 +383,68 @@ class LocalSearchSolver(Solver):
         )
         return required, negated
 
+    def _carriers_of(self, tag: str) -> frozenset[str]:
+        """Resource names that can ever carry the flag `tag`, from any supplier or producer.
+
+        A name carries it if a supplier (or an inline `basic` input) of it is
+        written with it, or an output of it writes it, gets it as a variant
+        tag, or receives it by propagation: a union tag from any input, an
+        intersect tag from all of them. An output that negates it can't carry
+        it. A least fixed point, computed once per tag.
+        """
+        if tag in self._carriers:
+            return self._carriers[tag]
+        names = {name for name, sups in self.basic_resources.items() if any(tag in s.tags for s in sups)}
+        names |= {r.name for r in self._inline_basics if tag in r.tags}
+        changed = True
+        while changed:
+            changed = False
+            for proc in self.processes:
+                carried = [self._can_carry(inp, tag, names) for _, inp in proc.inp]
+                propagated = all(carried) if tag in self.intersect_tags else any(carried)
+                assigned = any(value == tag for _, value in proc.assignment)
+                for _, out in proc.out:
+                    if out.name in names:
+                        continue
+                    if assigned or (tag not in out.negated_tags and (tag in out.tags or propagated)):
+                        names.add(out.name)
+                        changed = True
+        self._carriers[tag] = frozenset(names)
+        return self._carriers[tag]
+
+    @staticmethod
+    def _can_carry(inp: Resource, tag: str, carriers: Iterable[str]) -> bool:
+        """Whether a resource meeting the input `inp` can carry `tag`, given the names that can."""
+        if tag in inp.negated_tags:
+            return False
+        if tag in inp.tags:
+            return True
+        return not inp.basic and inp.name in carriers
+
+    def _forced_union_tags(
+        self, req: Resource, proc: Process, out: Resource, inputs: list[tuple[Quantity, Resource]]
+    ) -> list[frozenset[str]] | None:
+        """Per input of `proc`, the required union tags of `req` that only it can bring in.
+
+        A required union tag the output doesn't write must arrive from some
+        input. If only one input can ever carry it, it is pushed to that
+        input; if none can, `proc` can't make `req` and this returns None.
+        """
+        forced: list[set[str]] = [set() for _ in inputs]
+        if not self.propagation:
+            return [frozenset()] * len(inputs)
+        provided = out.tags | {v for _, v in proc.assignment}
+        for tag in sorted(req.tags):
+            if not is_flag_tag(tag) or tag in self.intersect_tags or tag in self.variant_tags or tag in provided:
+                continue
+            names = self._carriers_of(tag)
+            able = [i for i, (_, inp) in enumerate(inputs) if self._can_carry(inp, tag, names)]
+            if not able:
+                return None
+            if len(able) == 1:
+                forced[able[0]].add(tag)
+        return [frozenset(tags) for tags in forced]
+
     @staticmethod
     def _sub_requirement(inp: Resource, required: frozenset[str], negated: frozenset[str]) -> Resource | None:
         """`inp` with the pushed tags added; None if they contradict what `inp` is written with.
@@ -474,11 +540,18 @@ class LocalSearchSolver(Solver):
         return total, choice
 
     def _producer_choice(self, req: Resource, proc: Process, out: Resource) -> Choice | None:
-        """`proc` making `req` from `out`, with a sub-query per input; None if pushed tags contradict an input."""
+        """`proc` making `req` from `out`, with a sub-query per input.
+
+        None if pushed tags contradict an input, or a required union tag can't reach the output.
+        """
         required, negated = self._pushed(req, proc, out)
+        written = _sorted_items(proc.inp)
+        forced = self._forced_union_tags(req, proc, out, written)
+        if forced is None:
+            return None
         inputs = []
-        for qty_in, inp in _sorted_items(proc.inp):
-            sub = self._sub_requirement(inp, required, negated)
+        for (qty_in, inp), only_here in zip(written, forced):
+            sub = self._sub_requirement(inp, required | only_here, negated)
             if sub is None:
                 return None
             inputs.append((qty_in, inp, sub))

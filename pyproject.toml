@@ -32,5 +32,8 @@ packages = ["resource_flow"]
 [tool.setuptools.package-data]
 resource_flow = ["*.lark"]
 
+[tool.pytest.ini_options]
+markers = ["slow: long-running benchmark checks"]
+
 [tool.pyright]
 extraPaths = ["scripts"]

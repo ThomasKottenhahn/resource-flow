@@ -282,10 +282,17 @@ def test_t005_nested_slot_swaps_rebind_across_the_nested_slot(parser):
 
 # --- T-006 .. T-008 infeasible starts and validity --------------------------------------------
 
-UNION_ORGANIC = """
+# Either input of `mill` could bring the union tag `organic` in, so phase 1
+# doesn't push it down and buys the cheaper non-organic grain and water.
+WATER = """
+def 1 l water [organic, cost: 3] at Biomarkt;
+def 1 l water [cost: 0.5] at Lidl;
+"""
+
+UNION_ORGANIC = WATER + """
 def 1 kg grain [organic, cost: 2] at Biomarkt;
 def 1 kg grain [cost: 1] at Lidl;
-mill: 1 kg grain -> 1 kg flour;
+mill: 1 kg grain, 1 l water -> 1 kg flour;
 [cheapest] make 1 kg flour [organic];
 """
 
@@ -297,16 +304,18 @@ def test_t006_an_invalid_phase1_plan_is_repaired(parser):
     dag = LocalSearchSolver(ctx).solve()
     assert is_valid(dag, ctx)
     assert supplier_of(dag, "grain") == "Biomarkt"
-    assert cost(dag) == 2.0
+    assert cost(dag) == 2.5
 
 
-TWO_UNION_ORGANIC = """
+TWO_UNION_ORGANIC = WATER + """
 def 1 kg grain [organic, cost: 2] at Biomarkt;
 def 1 kg grain [cost: 1] at Lidl;
 def 1 kg milk [organic, cost: 3] at Biomarkt;
 def 1 kg milk [cost: 1] at Lidl;
-mill: 1 kg grain -> 1 kg flour;
-churn: 1 kg milk -> 1 kg butter;
+def 1 kg salt [organic, cost: 3] at Biomarkt;
+def 1 kg salt [cost: 0.5] at Lidl;
+mill: 1 kg grain, 1 l water -> 1 kg flour;
+churn: 1 kg milk, 1 kg salt -> 1 kg butter;
 [cheapest] make 1 kg flour [organic], 1 kg butter [organic];
 """
 
@@ -321,15 +330,15 @@ def test_t007_violations_never_increase_until_zero(parser):
     assert violations[-1] == 0
     assert violations == sorted(violations, reverse=True)
     assert is_valid(dag, ctx)
-    assert cost(dag) == 5.0
+    assert cost(dag) == 6.0
 
 
 # Union organic again, but here the per-gram estimate prefers the organic bulk
-# bag: the valid start has a cheaper, non-organic neighbour (Lidl, 2 vs 10).
-CHEAPER_INVALID = """
+# bag: the valid start has a cheaper, non-organic neighbour (Lidl, 2.5 vs 10.5).
+CHEAPER_INVALID = WATER + """
 def 10 kg grain [organic, cost: 10, discrete] at Biomarkt;
 def 1 kg grain [cost: 2] at Lidl;
-mill: 1 kg grain -> 1 kg flour;
+mill: 1 kg grain, 1 l water -> 1 kg flour;
 [cheapest] make 1 kg flour [organic];
 """
 
@@ -344,7 +353,7 @@ def test_t008_a_cheaper_invalid_neighbour_is_never_accepted(parser, scored):
     assert solver.trajectory == [scored[0].score]
     assert is_valid(dag, ctx)
     assert supplier_of(dag, "grain") == "Biomarkt"
-    assert cost(dag) == 10.0
+    assert cost(dag) == 10.5
 
 
 # --- T-009 .. T-012 stopping and failure -------------------------------------------------------
@@ -411,11 +420,11 @@ def test_t010_the_default_cap_is_10000_with_the_spec_warning(parser, capsys):
 
 
 # Lidl is the phase 1 pick; Aldi, the first neighbour, isn't organic either.
-THREE_GRAINS = """
+THREE_GRAINS = WATER + """
 def 1 kg grain [organic, cost: 2] at Biomarkt;
 def 1 kg grain [cost: 1.5] at Aldi;
 def 1 kg grain [cost: 1] at Lidl;
-mill: 1 kg grain -> 1 kg flour;
+mill: 1 kg grain, 1 l water -> 1 kg flour;
 [cheapest] make 1 kg flour [organic];
 """
 
