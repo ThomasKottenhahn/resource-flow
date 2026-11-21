@@ -75,8 +75,47 @@ make 280 g stir_fry;
 ```
 
 - **Flag tags like `[frozen]` and `[chopped]` track resource state.** The solver treats `vegetables [frozen]` and `vegetables [chopped]` as distinct resources.
-- **Negating a tag means the resource cannot have that property.** `[!frozen]` on `chop`'s input means the vegetables cannot be frozen. The solver must route through `thaw` first. Thawing strips the `[frozen]` tag and produces plain `vegetables`, satisfying the requirement.
-- **Processes transform tags.** `thaw` takes `vegetables [frozen]` and outputs plain `vegetables`. Use this to model state changes like defrosting, curing, or fermenting.
+- **Requirements are checked against the real tags of a resource.** `chop` asks for `vegetables [!frozen]`, so the vegetables must not be frozen. The solver routes them through `thaw` first.
+- **Tags propagate from inputs to outputs.** By default an output carries every flag tag of its inputs (a union), plus the tags written on it. Frozen vegetables would stay frozen after `chop` if nothing removed the tag.
+- **Negation removes a tag.** `thaw` writes `[!frozen]` on its output to say the result is no longer frozen. `stir_fry` does the same with `[!chopped]`. Use this to model state changes like defrosting, curing, or fermenting.
+
+### Intersect tags
+
+Some properties only hold if every input has them. A loaf is organic only when the flour *and* the butter are organic, but a single hazelnut makes it `contains_nuts`. Declare the first kind with `intersect`:
+
+```text
+intersect organic;
+
+def 500 g flour [organic];
+def 100 g hazelnuts [organic, contains_nuts];
+def 200 g butter;
+
+nut_dough: 500 g flour, 100 g hazelnuts -> 600 g nut_dough;
+butter_dough: 500 g flour, 200 g butter -> 700 g butter_dough;
+
+make 600 g nut_dough [organic, contains_nuts];
+make 700 g butter_dough [!organic];
+```
+
+- **Undeclared tags combine by union.** `contains_nuts` reaches `nut_dough` because one input has it.
+- **`intersect` tags need every input.** `organic` reaches `nut_dough` because flour and hazelnuts are both organic. `butter_dough` lacks it because the butter isn't.
+- **List several tags with commas.** `intersect organic, vegan;` is fine. Repeating a declaration does no harm. You can also declare it inside a module or an imported file.
+
+### Turning propagation off
+
+Add `propagation off;` at the top level of the entry file to get the old behaviour back: an output carries only the tags written on it, apart from variant tags (see Step 10).
+
+```text
+propagation off;
+
+def 300 g vegetables [frozen];
+chop: 300 g vegetables -> 280 g vegetables [chopped];
+```
+
+Here `chop` outputs only `vegetables [chopped]`. With propagation on, the output would also be `[frozen]`.
+
+- **The setting is global.** It applies to every imported file. Setting it in an imported file or a module, or setting it twice, is an error.
+- **`intersect` has no effect.** With nothing propagating, there is nothing to intersect. Variants still cascade.
 
 ---
 
@@ -320,3 +359,100 @@ make 550 g pasta;
 - **Relative imports.** You can import files from subdirectories using relative paths, like `use ./kitchen/sauce;`.
 - **Global imports.** The `use` statement imports not only processes, but also macros (`let`) and resource definitions (`def`).
 - **Imports are transitive.** If module A imports module B, any file importing A also gets B's processes, macros, and defs.
+
+---
+
+## Step 10. Variations
+
+Many recipes have interchangeable ingredients: chilli with kidney or black beans, buns with cinnamon or cardamom filling. Instead of writing one process per flavour, write one process with a **wildcard input**.
+
+```text
+def 1 kg bun_dough [cost: 3.00 €];
+def 50 g classic_cinnamon [butter_filling, cinnamon, cost: 1.00 €];
+def 50 g cardamom [butter_filling, cardamom, cost: 1.60 €];
+
+fill [time: 10 min]: 200 g ?filling [butter_filling], 800 g bun_dough -> 1000 g dough [filled];
+bake [time: 40 min]: 1000 g dough [filled] -> 10 bun;
+
+[cheapest] make 10 bun;
+```
+
+- **A wildcard input starts with `?`.** `?filling [butter_filling]` matches any resource carrying `butter_filling`. Its name, `filling`, is the **variant slot**: it names what varies. A wildcard needs at least one required tag, so it can't match everything. Wildcards are only allowed in process inputs.
+- **Each match is a variant.** Here `classic_cinnamon` and `cardamom` are both variants of `bun`. The solver treats `fill` as a template and expands it into one process per variant.
+- **Bought and home-made both count.** A wildcard binds `def` resources and process outputs alike. A filling you make yourself is a variant just like a bought one.
+- **Variants cascade.** `bake` doesn't mention fillings, yet `make 10 bun [cardamom]` works, because the chosen filling flows into `dough` and `bun` as a tag.
+- **Plans show the template name.** The plan says `fill`, and the chosen filling appears as an input.
+
+### Coarse tag filters
+
+Other tags on a variant act as a filter. Both fillings above match `butter_filling`, but only one has `cinnamon`:
+
+```text
+def 1 kg bun_dough [cost: 3.00 €];
+def 50 g classic_cinnamon [butter_filling, cinnamon, cost: 1.00 €];
+def 50 g cardamom [butter_filling, cardamom, cost: 1.60 €];
+
+fill: 200 g ?filling [butter_filling], 800 g bun_dough -> 1000 g dough [filled];
+bake: 1000 g dough [filled] -> 10 bun;
+
+[cheapest] make 10 bun [cinnamon];
+```
+
+`make 10 bun [cinnamon]` lets the solver pick the cheapest cinnamon filling. Pass a specific filling name as a tag instead (`[classic_cinnamon]`) to pin one variant. Tags that only arrive through propagation, such as `organic`, work too: the solver binds a variant, computes the real tags and discards plans that don't satisfy the query.
+
+### Slot consistency
+
+Use the same slot name twice on one path and both mean the same choice. Different names are independent slots:
+
+```text
+def 400 g kidney_beans [beans, cost: 0.89 €];
+def 400 g black_beans [beans, cost: 1.29 €];
+def 100 g jalapeno [chili_pepper, cost: 1.20 €];
+def 100 g chipotle [chili_pepper, smoked, cost: 2.50 €];
+def 300 g tomatoes [cost: 0.80 €];
+
+salsa: 10 g ?pepper [chili_pepper], 300 g tomatoes -> 310 g salsa;
+cook: 20 g ?pepper [chili_pepper], 400 g ?beans [beans], 310 g salsa -> 730 g chilli;
+
+make 730 g chilli;
+```
+
+- **One slot name is one ingredient.** The pepper in `salsa` and the pepper in `cook` always bind to the same resource.
+- **Two slot names give a combination.** `?beans` and `?pepper` multiply: 2 beans x 2 peppers = 4 variants of `chilli`.
+- **Alternative templates can share a slot.** If `fill` and `fill_quick` both use `?filling`, they share one choice.
+
+### Nested slots
+
+A variant can itself depend on a slot. If the filling is made by a process with a wildcard, that slot only exists for that variant:
+
+```text
+def 1 kg brown_sugar [sugar];
+def 1 kg white_sugar [sugar];
+def 250 g butter;
+def 50 g classic_cinnamon [butter_filling, cinnamon];
+def 1 kg bun_dough;
+
+caramelise: 20 g ?sugar [sugar], 30 g butter -> 50 g caramel_filling [butter_filling];
+fill: 200 g ?filling [butter_filling], 800 g bun_dough -> 1000 g dough [filled];
+bake: 1000 g dough [filled] -> 10 bun;
+
+make 10 bun;
+```
+
+`sugar` only matters when `filling` is `caramel_filling`. Combinations that don't need it simply leave it out.
+
+### Listing variants with `--variants`
+
+`rflow file.rf --variants "<product>"` lists the variant combinations of a product instead of solving the file's `make` statements:
+
+```bash
+rflow examples/13_cinnamon_buns.rf --variants "bun"
+rflow examples/13_cinnamon_buns.rf --variants "10 bun [organic]"
+```
+
+- **Without a quantity**, it lists every combination that can be made.
+- **With a quantity**, it also reports cost and time of the cheapest and the fastest plan for each combination.
+- **Tags filter the list.** `[organic]` keeps only combinations that can meet the tags.
+- **`--json` gives a machine-readable list**, useful for building a flavour picker. See the [CLI reference](cli-reference.md#listing-variants).
+
+The [examples page](examples.md) shows two complete recipes to try this on: `examples/13_cinnamon_buns.rf` and `examples/14_chilli.rf`.

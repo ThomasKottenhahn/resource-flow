@@ -55,3 +55,9 @@ rflow salad.rf -o ./build
 This generates:
 - `./build/plan.txt`: Text report detailing total basic resources, total costs, and process execution order.
 - `./build/flow.mermaid`: Mermaid TD flowchart visualizing process nodes and inputs/outputs.
+
+---
+
+## Next steps
+
+Tags flow from inputs to outputs by default, so organic flour makes organic dough. See [Tags and constraints](language-guide.md#step-3-tags-and-constraints) for how propagation, `intersect` and `propagation off;` work. To model interchangeable ingredients without duplicating processes, see [Variations](language-guide.md#step-10-variations).

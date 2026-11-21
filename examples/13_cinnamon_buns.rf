@@ -1,0 +1,33 @@
+-- Cinnamon buns: one wildcard input, two variants from a `def` and one from a process.
+-- Try:  rflow examples/13_cinnamon_buns.rf --variants "10 bun [organic]"
+
+-- `organic` only reaches an output if EVERY input is organic.
+intersect organic;
+
+def 1 kg flour [organic, cost: 2.40 €] at Biomarkt;
+def 1 kg flour [cost: 0.90 €] at Lidl;
+def 250 g butter [organic, cost: 3.00 €, discrete] at Biomarkt;
+def 250 g butter [cost: 2.00 €, discrete] at Lidl;
+
+-- Fillings bought as they are. Each carries the coarse tag `butter_filling`.
+def 50 g classic_cinnamon [butter_filling, cinnamon, organic, cost: 1.00 €] at Biomarkt;
+def 50 g cardamom [butter_filling, cardamom, cost: 1.60 €] at Lidl;
+def 100 g cinnamon_sugar [organic, cost: 0.80 €] at Biomarkt;
+
+knead [time: 20 min]: 600 g flour, 200 g butter -> 800 g bun_dough;
+
+-- A filling made in-house is a variant just like a bought one.
+-- It is organic only when it uses the organic butter, because `organic` is an intersect tag.
+brown_butter [time: 15 min]: 30 g butter, 20 g cinnamon_sugar -> 50 g brown_butter_cinnamon [butter_filling, cinnamon];
+
+-- `?filling` is a wildcard input: it matches every resource tagged `butter_filling`.
+-- Its name, `filling`, is the variant slot.
+-- The chosen filling cascades to every downstream product (dough, bun).
+fill [time: 10 min]: 200 g ?filling [butter_filling], 800 g bun_dough -> 1000 g dough [filled];
+
+-- Two bake processes: cheap and slow versus fast and expensive.
+bake_oven [time: 40 min, cost: 0.30 €]: 1000 g dough [filled] -> 10 bun;
+bake_convection [time: 25 min, cost: 0.90 €]: 1000 g dough [filled] -> 10 bun;
+
+-- Cardamom is ruled out: its filling is not organic, so no bun made with it is.
+[cheapest] make 10 bun [organic];

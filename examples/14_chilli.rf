@@ -1,0 +1,18 @@
+-- Chilli: two independent slots in one template (beans and pepper).
+-- Try:  rflow examples/14_chilli.rf --variants "2600 g chilli"
+
+def 400 g kidney_beans [beans, cost: 0.89 €] at Lidl;
+def 400 g black_beans [beans, cost: 1.29 €] at Lidl;
+def 100 g jalapeno [chili_pepper, cost: 1.20 €] at Lidl;
+def 100 g chipotle [chili_pepper, smoked, cost: 2.50 €] at Lidl;
+def 500 g minced_beef [cost: 4.50 €] at Lidl;
+def 400 g tomatoes [cost: 0.80 €] at Lidl;
+
+let base = 500 g minced_beef, 400 g tomatoes;
+
+-- `?beans` and `?pepper` fill two separate variant slots, so 2 beans x 2 peppers = 4 variants.
+-- Both processes name the same slots, so they share one choice per slot.
+simmer [time: 90 min, cost: 0.40 €]:        400 g ?beans [beans], 20 g ?pepper [chili_pepper], base -> 1300 g chilli;
+pressure_cook [time: 30 min, cost: 0.70 €]: 400 g ?beans [beans], 20 g ?pepper [chili_pepper], base -> 1300 g chilli;
+
+[cheapest] make 2600 g chilli;
