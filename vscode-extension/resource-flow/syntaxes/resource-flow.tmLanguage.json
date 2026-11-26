@@ -2,34 +2,21 @@
     "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
     "name": "Resource Flow",
     "patterns": [
-        {
-            "include": "#keywords"
-        },
-        {
-            "include": "#strings"
-        },
-        {
-            "include": "#numbers"
-        },
-        {
-            "include": "#comments"
-        },
-        {
-            "include": "#tags"
-        }
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#labels" },
+        { "include": "#tags" },
+        { "include": "#propagation" },
+        { "include": "#keywords" },
+        { "include": "#wildcards" },
+        { "include": "#quantities" },
+        { "include": "#currencies" },
+        { "include": "#operators" }
     ],
     "repository": {
-        "keywords": {
-            "patterns": [
-                {
-                    "name": "keyword.control.resource-flow",
-                    "match": "\\b(def|let|mod|use|with|using|make|min|max)\\b"
-                },
-                {
-                    "name": "keyword.operator.resource-flow",
-                    "match": "(->|<=|<|>=|>|==|!=|=)"
-                }
-            ]
+        "comments": {
+            "name": "comment.line.double-dash.resource-flow",
+            "match": "--.*$"
         },
         "strings": {
             "name": "string.quoted.double.resource-flow",
@@ -42,33 +29,84 @@
                 }
             ]
         },
-        "numbers": {
-            "name": "constant.numeric.resource-flow",
-            "match": "\\b\\d+(\\.\\d+)?\\b"
-        },
-        "comments": {
-            "patterns": [
-                {
-                    "name": "comment.line.double-slash.resource-flow",
-                    "match": "//.*$"
-                },
-                {
-                    "name": "comment.block.resource-flow",
-                    "begin": "/\\*",
-                    "end": "\\*/"
-                }
-            ]
+        "labels": {
+            "match": "^\\s*([a-zA-Z][a-zA-Z0-9_]*)\\s*(?=(\\[[^\\]]*\\])?\\s*:(?!:))",
+            "captures": {
+                "1": { "name": "entity.name.function.resource-flow" }
+            }
         },
         "tags": {
             "name": "meta.tag.resource-flow",
             "begin": "\\[",
             "end": "\\]",
             "patterns": [
+                { "include": "#comments" },
+                { "include": "#strings" },
+                { "include": "#goals" },
+                { "include": "#tag-keys" },
+                { "include": "#tag-names" },
+                { "include": "#quantities" },
+                { "include": "#currencies" },
+                { "include": "#operators" }
+            ]
+        },
+        "goals": {
+            "patterns": [
                 {
-                    "name": "entity.name.tag.resource-flow",
-                    "match": "\\b(min|max|!|[a-zA-Z0-9_]+)\\b"
+                    "name": "keyword.other.goal.resource-flow",
+                    "match": "\\b(cheapest|fastest|any)\\b"
+                },
+                {
+                    "name": "keyword.other.goal.resource-flow",
+                    "match": "\\b(min|max)\\b(?=\\s+[a-zA-Z])"
                 }
             ]
+        },
+        "tag-keys": {
+            "name": "variable.other.property.resource-flow",
+            "match": "\\b[a-zA-Z][a-zA-Z0-9_]*(?=\\s*:(?!:))"
+        },
+        "tag-names": {
+            "name": "entity.name.tag.resource-flow",
+            "match": "\\b[a-zA-Z][a-zA-Z0-9_]*\\b"
+        },
+        "propagation": {
+            "match": "\\b(propagation)\\b(?:\\s+(on|off)\\b)?",
+            "captures": {
+                "1": { "name": "keyword.control.resource-flow" },
+                "2": { "name": "constant.language.resource-flow" }
+            }
+        },
+        "keywords": {
+            "name": "keyword.control.resource-flow",
+            "match": "\\b(def|let|mod|use|make|convert|intersect|at|with|using)\\b"
+        },
+        "wildcards": {
+            "name": "variable.parameter.wildcard.resource-flow",
+            "match": "\\?[a-zA-Z][a-zA-Z0-9_]*"
+        },
+        "quantities": {
+            "patterns": [
+                {
+                    "match": "\\b(\\d+(?:\\.\\d+)?)\\s*(mg|g|kg|ml|l|piece|min|s|h|kWh|kJ)\\b",
+                    "captures": {
+                        "1": { "name": "constant.numeric.resource-flow" },
+                        "2": { "name": "support.type.unit.resource-flow" }
+                    }
+                },
+                {
+                    "name": "constant.numeric.resource-flow",
+                    "match": "\\b\\d+(\\.\\d+)?\\b"
+                }
+            ]
+        },
+        "currencies": {
+            "name": "support.type.currency.resource-flow",
+            "match": "[€$£]"
+        },
+        "operators": {
+            "name": "keyword.operator.resource-flow",
+            "match": "->|::|<=|>=|==|!=|<|>|=|!|\\*"
         }
     },
     "scopeName": "source.resource-flow"
