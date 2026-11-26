@@ -1,22 +1,25 @@
 # Resource Flow VS Code Extension
 
-This is the official Visual Studio Code extension for **Resource Flow**, a domain-specific language for calculating manufacturing resource flows.
+This is the official Visual Studio Code extension for **Resource Flow**, a domain-specific language for modeling processes and calculating the resource flows they need.
 
 ## Features
 
-- **Syntax Highlighting**: Beautiful colorization for Resource Flow (`.rf`) files, including keywords, resources, goals, constraints, macros, and comments.
-- **Diagnostics**: Real-time syntax error reporting (red squiggles) powered by the Resource Flow Language Server.
-- **Auto-Complete**: Intelligent suggestions for resource names you've defined in the current document.
+- **Diagnostics**: syntax and semantic errors with exact positions.
+- **Context-aware completion**
+- **Hover** and **go-to-definition**
+- **Semantic highlighting**
+- **Outline** of the document.
 
 ## Requirements
 
-This extension requires the `rflow` Python package to be installed and available in your environment, as it spawns the Language Server via the `rflow lsp` command.
+The extension starts the Resource Flow language server with the `rflow` command. Install `resource-flow` with `pip`, then make sure `rflow` is on your PATH or set `resourceFlow.server.command` to its full path:
 
 ```bash
-pip install resource-flow
+pip install git+https://github.com/ThomasKottenhahn/resource-flow.git
 ```
 
-## Release Notes
+## Extension Settings
 
-### 0.0.1
-Initial release of the Resource Flow extension. Includes syntax highlighting, basic parser diagnostics, and local autocomplete.
+- `resourceFlow.server.command`: the command that starts the language server.
+- `resourceFlow.server.args`: the arguments passed to that command (default `["lsp"]`). A custom value replaces the default.
+- `resourceFlow.trace.server`: traces the client/server messages for debugging.

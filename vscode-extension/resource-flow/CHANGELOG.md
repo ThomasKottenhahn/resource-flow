@@ -7,3 +7,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [Unreleased]
 
 - Initial release
+
+## 0.1.0
+
+Rewritten language client and server; correct `--` comments and full keyword highlighting; diagnostics with exact positions; completion, hover, go-to-definition, semantic tokens, outline.

@@ -17,6 +17,8 @@ dependencies = [
 test = [
     "pytest>=7.0.0",
     "hypothesis>=6.0.0",
+    "setuptools>=61.0.0",
+    "tomli>=2.0.0; python_version < '3.11'",
 ]
 docs = [
     "mkdocs>=1.5.0",
@@ -26,8 +28,8 @@ docs = [
 [project.scripts]
 rflow = "resource_flow.cli:main"
 
-[tool.setuptools]
-packages = ["resource_flow"]
+[tool.setuptools.packages.find]
+include = ["resource_flow*"]
 
 [tool.setuptools.package-data]
 resource_flow = ["*.lark"]

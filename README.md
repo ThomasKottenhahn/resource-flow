@@ -34,21 +34,30 @@ pip install git+https://github.com/ThomasKottenhahn/resource-flow.git
 
 ## VS Code Extension
 
-Resource Flow comes with a Language Server Protocol (LSP) extension for VS Code that provides syntax highlighting, real-time diagnostics, and auto-completion.
+Resource Flow comes with a Language Server Protocol (LSP) extension for VS Code. It provides:
+- **Diagnostics**: syntax and semantic errors with exact positions.
+- **Context-aware completion**
+- **Hover** and **go-to-definition**
+- **Semantic highlighting**, and an **outline** of the document.
 
 To install it:
-1. Ensure the `rflow` Python package is installed (see above) so the Language Server can run.
+1. Install `resource-flow` with `pip` (see above) so that the `rflow` command is on your PATH. Alternatively, set `resourceFlow.server.command` to the full path of `rflow`.
 2. Build the extension package from source:
    ```bash
    cd vscode-extension/resource-flow
-   npm install -g @vscode/vsce
-   vsce package
+   npm ci
+   npx @vscode/vsce package
    ```
 3. Install the generated `.vsix` file in VS Code:
    - Go to the **Extensions** view (`Ctrl+Shift+X`)
    - Click the `...` menu in the top right corner
    - Select **Install from VSIX...**
-   - Choose the `resource-flow-0.0.1.vsix` file you just built.
+   - Choose the generated `resource-flow-<version>.vsix` file.
+
+Settings:
+- `resourceFlow.server.command`: the command that starts the language server.
+- `resourceFlow.server.args`: the arguments passed to that command (default `["lsp"]`). A custom value replaces the default.
+- `resourceFlow.trace.server`: traces the client/server messages for debugging.
 
 
 ## Quick Start CLI Usage
