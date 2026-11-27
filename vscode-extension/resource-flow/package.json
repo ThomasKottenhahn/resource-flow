@@ -1,8 +1,8 @@
 {
   "name": "resource-flow",
   "displayName": "resource-flow",
-  "description": "",
-  "version": "0.0.1",
+  "description": "Language support for Resource Flow recipes (.rf)",
+  "version": "0.1.0",
   "engines": {
     "vscode": "^1.103.0"
   },
@@ -34,7 +34,38 @@
         "scopeName": "source.resource-flow",
         "path": "./syntaxes/resource-flow.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Resource Flow",
+      "properties": {
+        "resourceFlow.server.command": {
+          "type": "string",
+          "default": "rflow",
+          "scope": "machine-overridable",
+          "description": "Command that runs the Resource Flow language server."
+        },
+        "resourceFlow.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lsp"
+          ],
+          "description": "Arguments passed to the language server command."
+        },
+        "resourceFlow.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the messages between VS Code and the language server. Nothing is traced unless the log level of the Resource Flow output channel is Trace, and at that level 'off' behaves like 'messages'."
+        }
+      }
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run package",
