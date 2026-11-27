@@ -1,8 +1,18 @@
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
 
+from .errors import RecipeError, Span
+
 if TYPE_CHECKING:
     from .dag import DAG
+
+
+def join_spans(first: Span | None, last: Span | None) -> Span | None:
+    """The span from the start of ``first`` to the end of ``last``; either one if the other is missing."""
+    if first is None or last is None:
+        return first or last
+    return Span(first.path, first.start, max(first.end, last.end))
 
 
 class Resource:
@@ -17,9 +27,21 @@ class Resource:
         cost_unit: str | None = None,
         cost_currency: str | None = None,
         slot: str | None = None,
+        *,
+        span: Span | None = None,
+        name_span: Span | None = None,
+        tag_spans: dict[str, Span] | None = None,
+        basic_span: Span | None = None,
+        macro_origin: Span | None = None,
     ) -> None:
         self.name = name
         self.slot = slot
+        # Source spans. They never take part in __eq__, __hash__ or __repr__.
+        self.span = span
+        self.name_span = name_span
+        self.tag_spans = dict(tag_spans) if tag_spans else {}
+        self.basic_span = basic_span  # the `*` marker
+        self.macro_origin = macro_origin  # the `let` name, for a resource expanded from a macro
         initial_tags = set(tags) if tags else set()
         if basic:
             initial_tags.add("basic")
@@ -126,7 +148,7 @@ class Quantity:
             val_in_kj = self.val * energy_units[self.unit]
             return Quantity(val_in_kj / energy_units[target_unit], target_unit)
 
-        raise ValueError(f"Cannot convert unit '{self.unit}' to '{target_unit}'")
+        raise RecipeError("unit-incompatible", f"Cannot convert unit '{self.unit}' to '{target_unit}'")
 
     def to_base_unit(self) -> "Quantity":
         """Convert this quantity to its canonical base unit (e.g., kg -> g)."""
@@ -153,8 +175,8 @@ class Quantity:
             converted = other.convert_to(self.unit)
             return Quantity(self.val + converted.val, self.unit)
         except ValueError:
-            raise ValueError(
-                f"Incompatible units: '{self.unit}' and '{other.unit}'"
+            raise RecipeError(
+                "unit-incompatible", f"Incompatible units: '{self.unit}' and '{other.unit}'"
             )
 
     def __sub__(self, other: "Quantity") -> "Quantity":
@@ -162,8 +184,8 @@ class Quantity:
             converted = other.convert_to(self.unit)
             return Quantity(self.val - converted.val, self.unit)
         except ValueError:
-            raise ValueError(
-                f"Incompatible units: '{self.unit}' and '{other.unit}'"
+            raise RecipeError(
+                "unit-incompatible", f"Incompatible units: '{self.unit}' and '{other.unit}'"
             )
 
     def __mul__(self, factor: float) -> "Quantity":
@@ -175,9 +197,10 @@ class Quantity:
 
 class Tool:
     """Represents a non-consumable tool or equipment required by a process."""
-    def __init__(self, name: str, quantity: Quantity) -> None:
+    def __init__(self, name: str, quantity: Quantity, *, span: Span | None = None) -> None:
         self.name = name
         self.quantity = quantity
+        self.span = span
 
     def __repr__(self) -> str:
         return f"{self.quantity} {self.name}"
@@ -207,7 +230,14 @@ class Process:
         cost_currency: str | None = None,
         template_name: str | None = None,
         assignment: tuple[tuple[str, str], ...] = (),
+        *,
+        span: Span | None = None,
+        name_span: Span | None = None,
+        tag_spans: dict[str, Span] | None = None,
     ) -> None:
+        self.span = span
+        self.name_span = name_span  # the label
+        self.tag_spans = dict(tag_spans) if tag_spans else {}
         self.original_label = original_label
         self.fully_qualified_label = fully_qualified_label or original_label
         self.name = self.fully_qualified_label
@@ -268,7 +298,17 @@ class Process:
 
 class Import:
     """Represents a use statement for bringing module contents into scope."""
-    def __init__(self, module_name: str, items: list[str] | None = None, is_file: bool = False) -> None:
+    def __init__(
+        self,
+        module_name: str,
+        items: list[str] | None = None,
+        is_file: bool = False,
+        *,
+        span: Span | None = None,
+        name_span: Span | None = None,
+    ) -> None:
+        self.span = span
+        self.name_span = name_span  # the import source
         self.module_name = module_name
         self.items = items
         self.is_file = is_file
@@ -287,7 +327,20 @@ class Import:
 
 class Module:
     """Represents an inline module containing processes and other modules."""
-    def __init__(self, name: str, items: list[Any], tags: list[str] | None = None, supplier: str | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        items: list[Any],
+        tags: list[str] | None = None,
+        supplier: str | None = None,
+        *,
+        span: Span | None = None,
+        name_span: Span | None = None,
+        tag_spans: dict[str, Span] | None = None,
+    ) -> None:
+        self.span = span
+        self.name_span = name_span
+        self.tag_spans = dict(tag_spans) if tag_spans else {}
         self.name = name
         self.items = items
         self.tags = tags or []
@@ -305,7 +358,10 @@ class Module:
 
 class BasicResourceDef:
     """Represents a standalone definition of a basic resource with a specific quantity and optional supplier."""
-    def __init__(self, resource: "Resource", quantity: "Quantity", supplier: str | None = None) -> None:
+    def __init__(
+        self, resource: "Resource", quantity: "Quantity", supplier: str | None = None, *, span: Span | None = None
+    ) -> None:
+        self.span = span
         self.resource = resource
         self.quantity = quantity
         self.supplier = supplier
@@ -335,7 +391,11 @@ class BasicResourceDef:
 
 class MacroDef:
     """Represents a macro definition binding an identifier to a multiset."""
-    def __init__(self, name: str, multiset: set) -> None:
+    def __init__(
+        self, name: str, multiset: set, *, span: Span | None = None, name_span: Span | None = None
+    ) -> None:
+        self.span = span
+        self.name_span = name_span
         self.name = name
         self.multiset = multiset
 
@@ -457,7 +517,12 @@ class Query:
         query: set[tuple[Quantity, Resource]],
         goals: tuple[GoalType, ...] | list[GoalType] | None = None,
         tools: set["Tool"] | frozenset["Tool"] | None = None,
+        *,
+        span: Span | None = None,
+        tag_spans: dict[str, Span] | None = None,
     ) -> None:
+        self.span = span
+        self.tag_spans = dict(tag_spans) if tag_spans else {}
         self.query = query
         self.tools = frozenset(tools) if tools else frozenset()
         normalized: list[Goal] = []
@@ -520,7 +585,8 @@ class Query:
 
 class ConvertStatement:
     """Represents a currency/unit conversion statement."""
-    def __init__(self, from_qty: "Quantity", to_qty: "Quantity") -> None:
+    def __init__(self, from_qty: "Quantity", to_qty: "Quantity", *, span: Span | None = None) -> None:
+        self.span = span
         self.from_qty = from_qty
         self.to_qty = to_qty
 
@@ -549,58 +615,120 @@ class ProgramContext:
     def __post_init__(self) -> None:
         self.normalize_currencies()
 
+    def _used_objects(self) -> "Iterator[Resource | Process]":
+        """The resources and processes the program uses, including every separate copy of a resource."""
+        yield from self.resources
+        for p in self.processes:
+            yield p
+            for _, r in (*p.inp, *p.out):
+                yield r
+        for _, r in self.query.query:
+            yield r
+
+    def used_costed_objects(self) -> "list[Resource | Process]":
+        """Costed objects the program uses. A def counts only if it equals a used resource,
+        so a def in a module that nothing uses is left out.
+        """
+        used = list(self._used_objects())
+        used_resources = {obj for obj in used if isinstance(obj, Resource)}
+        used.extend(d.resource for d in self.defs if d.resource in used_resources)
+        return _distinct_costed(used)
+
     def normalize_currencies(self) -> None:
-        used_currencies = set()
-        for r in self.resources:
-            if getattr(r, "cost_currency", None) is not None:
-                used_currencies.add(r.cost_currency)
-        for p in self.processes:
-            if getattr(p, "cost_currency", None) is not None:
-                used_currencies.add(p.cost_currency)
+        """Convert every cost that can be converted to the base currency.
 
+        Costs without a conversion are left as they are; ``check_currencies``
+        reports those the program uses.
+        """
         if not self.converts:
-            if len(used_currencies) > 1:
-                raise ValueError("Multiple currencies used but no convert statements provided.")
             return
+        base_currency, rates_to_base = _rates_to_base(self.converts)
+        for obj in _distinct_costed([*self._used_objects(), *(d.resource for d in self.defs)]):
+            if obj.cost_currency in rates_to_base:
+                obj.cost = obj.cost * rates_to_base[obj.cost_currency]
+                obj.cost_currency = base_currency
 
-        base_currency = self.converts[0].from_qty.unit
 
-        adj: dict[str, dict[str, float]] = {}
-        for c in self.converts:
-            from_c = c.from_qty.unit
-            to_c = c.to_qty.unit
-            rate = c.to_qty.val / c.from_qty.val
-            if from_c not in adj: adj[from_c] = {}
-            if to_c not in adj: adj[to_c] = {}
-            adj[from_c][to_c] = rate
-            adj[to_c][from_c] = 1.0 / rate
+def _distinct_costed(objects: "Iterable[Resource | Process]") -> "list[Resource | Process]":
+    """The objects that have a cost currency, each once.
 
-        rates_to_base: dict[str, float] = {base_currency: 1.0}
-        
-        def dfs(curr: str, current_rate: float, visited: set[str]) -> None:
-            rates_to_base[curr] = current_rate
-            for neighbor, rate_curr_to_neighbor in adj.get(curr, {}).items():
-                rate_neighbor_to_curr = 1.0 / rate_curr_to_neighbor
-                rate_neighbor_to_base = rate_neighbor_to_curr * current_rate
-                if neighbor not in visited:
-                    visited.add(neighbor)
-                    dfs(neighbor, rate_neighbor_to_base, visited)
+    Equal resources can be separate objects (a macro expanded at two places, the
+    same input written in two processes), so they are told apart by identity.
+    """
+    return list({id(obj): obj for obj in objects if obj.cost_currency is not None}.values())
 
-        visited = {base_currency}
-        dfs(base_currency, 1.0, visited)
 
-        for c in used_currencies:
-            if c not in rates_to_base:
-                raise ValueError(f"Missing conversion for currency '{c}' to base currency '{base_currency}'.")
+def _rates_to_base(converts: list[ConvertStatement]) -> tuple[str, dict[str, float]]:
+    """The base currency (the first convert's left-hand side) and the rate to it from each reachable currency."""
+    base_currency = converts[0].from_qty.unit
 
-        for r in self.resources:
-            c = getattr(r, "cost_currency", None)
-            if c is not None:
-                r.cost = r.cost * rates_to_base[c]
-                r.cost_currency = base_currency
+    adj: dict[str, dict[str, float]] = {}
+    for c in converts:
+        from_c = c.from_qty.unit
+        to_c = c.to_qty.unit
+        rate = c.to_qty.val / c.from_qty.val
+        if from_c not in adj: adj[from_c] = {}
+        if to_c not in adj: adj[to_c] = {}
+        adj[from_c][to_c] = rate
+        adj[to_c][from_c] = 1.0 / rate
 
-        for p in self.processes:
-            c = getattr(p, "cost_currency", None)
-            if c is not None:
-                p.cost = p.cost * rates_to_base[c]
-                p.cost_currency = base_currency
+    rates_to_base: dict[str, float] = {base_currency: 1.0}
+
+    def dfs(curr: str, current_rate: float, visited: set[str]) -> None:
+        rates_to_base[curr] = current_rate
+        for neighbor, rate_curr_to_neighbor in adj.get(curr, {}).items():
+            rate_neighbor_to_curr = 1.0 / rate_curr_to_neighbor
+            rate_neighbor_to_base = rate_neighbor_to_curr * current_rate
+            if neighbor not in visited:
+                visited.add(neighbor)
+                dfs(neighbor, rate_neighbor_to_base, visited)
+
+    visited = {base_currency}
+    dfs(base_currency, 1.0, visited)
+    return base_currency, rates_to_base
+
+
+def _span_key(span: Span | None) -> tuple[bool, str, int, int]:
+    return (True, "", 0, 0) if span is None else (False, span.path, span.start, span.end)
+
+
+def check_currencies(ctx: ProgramContext) -> list[RecipeError]:
+    """Currency errors of a program, ordered by location, each on a foreign-currency ``cost:`` tag.
+
+    Only costs the program uses are checked. Without convert statements there is no
+    base currency: every cost whose currency differs from that of the first cost (by
+    path and offset) is an error. With them, every cost in a currency that can't be
+    converted to the base currency is an error.
+    """
+    seen_spans: set[Span] = set()
+    ordered: list[tuple[str, Span | None]] = []
+    for obj in ctx.used_costed_objects():
+        span = obj.tag_spans.get("cost") or obj.span
+        if span is not None:
+            if span in seen_spans:  # copies of one macro resource share a span; report it once
+                continue
+            seen_spans.add(span)
+        ordered.append((obj.cost_currency, span))
+    ordered.sort(key=lambda site: _span_key(site[1]))
+
+    if not ctx.converts:
+        if len({currency for currency, _ in ordered}) <= 1:
+            return []
+        first_currency = ordered[0][0]
+        message = "Multiple currencies used but no convert statements provided."
+        return [
+            RecipeError("currency-no-convert", message, span)
+            for currency, span in ordered
+            if currency != first_currency
+        ]
+
+    base_currency, rates_to_base = _rates_to_base(ctx.converts)
+    return [
+        RecipeError(
+            "currency-missing-rate",
+            f"Missing conversion for currency '{currency}' to base currency '{base_currency}'.",
+            span,
+        )
+        for currency, span in ordered
+        if currency not in rates_to_base
+    ]

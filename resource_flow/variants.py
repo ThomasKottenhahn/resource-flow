@@ -1,7 +1,7 @@
 """Expansion of process templates into concrete processes, and the Variant Catalog.
 
 Pure: no solver and no I/O. Problems the caller should surface are returned as
-warnings; a wildcard that matches nothing raises ``ValueError``.
+warnings; a wildcard that matches nothing raises ``RecipeError`` (a ``ValueError``).
 
 An *assignment* is a tuple of ``(slot, variant)`` pairs sorted by slot name.
 Slot order is alphabetical, so an assignment is already in slot order.
@@ -15,7 +15,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from .models import BasicResourceDef, Process, Quantity, Resource
+from .errors import RecipeError
+from .models import BasicResourceDef, Process, Quantity, Resource, join_spans
 from .tags import is_flag_tag
 
 Assignment = tuple[tuple[str, str], ...]
@@ -237,7 +238,11 @@ def _bind(
         names.append(name)
 
     if not names:
-        raise ValueError(f"{template.name}: ?{wildcard.slot} [{_format_tags(wildcard)}] matches no resource")
+        raise RecipeError(
+            "wildcard-no-match",
+            f"{template.name}: ?{wildcard.slot} [{_format_tags(wildcard)}] matches no resource",
+            join_spans(wildcard.name_span, wildcard.span),  # "?slot [tags]"
+        )
     return names, warnings
 
 
