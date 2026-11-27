@@ -31,7 +31,7 @@ The span column says what the squiggle covers.
 
 ### Syntax error wording (agreed)
 
-Terminal names are mapped to their source text, and internal terminals (`SPACE`, anonymous tokens) are dropped. The CLI and the editor show the same text.
+Terminal names are mapped to their source text, including anonymous tokens (`::`, `->`). Terminals without a single source text are described without backticks (a name, a number, a unit, …). Whitespace and comment terminals (`SPACE`, `WS`) are dropped. The CLI and the editor show the same text.
 
 | Input | Message | Squiggle |
 |-------|---------|----------|
@@ -40,7 +40,13 @@ Terminal names are mapped to their source text, and internal terminals (`SPACE`,
 | `mod kitchen {` with no `}` before end of file | Unclosed `{` for module `kitchen` | the `{` |
 | stray `}` | Unexpected `}` | the `}` |
 
-Rule: if `;` is among the expected tokens and the unexpected token starts a new line, the message is "Missing `;` after this statement" and the squiggle goes at the end of the previous token. Otherwise the message is "Expected one of …; found `<token>`", with the squiggle on the unexpected token. Relational operators are grouped as `<=` ….
+Rules, in order:
+
+1. An unmatched brace anywhere in the file is reported first ("Unclosed `{`" or "Unexpected `}`").
+2. If `;` is among the expected tokens and the unexpected token starts a new line, the message is "Missing `;` after this statement" and the squiggle goes at the end of the previous token. The same applies when a name followed by a space has absorbed the first word of the next line, and that word is a statement keyword or is followed by `:` or `[`.
+3. Otherwise the message is "Expected one of …; found `<token>`" (or "found end of file"). The squiggle covers the rest of the token at the error position, or is zero-width at end of file. If nothing is expected, the message is "Unexpected `<token>`".
+
+The expected list shows at most 6 items, then "…". Relational operators are grouped as `<=`, followed by "…" when it ends the list.
 
 ## B. New static checks (agreed for v1)
 
