@@ -1,0 +1,3 @@
+use ./lib;
+use ./sub/../lib;
+make 1 x;

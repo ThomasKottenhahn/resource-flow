@@ -1,0 +1,2 @@
+-- Exists only so that ./sub/../lib resolves on every platform.
+def 1 helper;

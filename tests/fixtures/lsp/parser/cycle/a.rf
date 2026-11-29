@@ -1,0 +1,2 @@
+use ./b;
+def 1 from_a;

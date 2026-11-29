@@ -1,0 +1,3 @@
+use ./lib;
+p: veg -> 1 y;
+make 1 y;

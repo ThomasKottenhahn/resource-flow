@@ -1,9 +1,12 @@
+from collections.abc import Callable, Mapping
 from pathlib import Path
 import copy
+import os
 import re
-from lark import Lark, Token, Transformer, v_args
+from typing import Protocol
+from lark import Lark, Token, Transformer, Tree, v_args
 from lark.exceptions import UnexpectedInput, VisitError
-from .errors import RecipeError, Span
+from .errors import RecipeError, RecipeErrors, Span
 from .models import AggregateGoal, Process, Query, Quantity, RelationalGoal, Resource, Tool, Module, Import, ProgramContext, BasicResourceDef, MacroDef, ConvertStatement, check_currencies, join_spans
 from dataclasses import dataclass, field
 
@@ -12,6 +15,102 @@ VARIANTS_ARG_USAGE = '--variants expects "[QTY [UNIT]] PRODUCT [TAG, ...]" with 
 GOAL_KEYWORDS = frozenset({"cheapest", "fastest", "any"})
 UNIT_NAMES = frozenset({"mg", "g", "kg", "ml", "l", "piece", "min", "s", "h", "kWh", "kJ"})
 DEFINITION_PROPERTIES = frozenset({"basic", "discrete"})
+# How often analyse_string cuts a broken statement out and parses again (ADR-0011 D7).
+MAX_EXCISIONS = 8
+
+Report = Callable[[RecipeError], None]
+
+
+def _raise(error: RecipeError) -> None:
+    raise error
+
+
+class FileSource(Protocol):
+    """Where the parser reads source files from (the seam for unsaved editor buffers)."""
+
+    def exists(self, path: Path) -> bool: ...
+
+    def read(self, path: Path) -> str:
+        """The file's text. Raises ``FileNotFoundError`` if there is no such file."""
+        ...
+
+
+class DiskSource(FileSource):
+    """Reads files from disk."""
+
+    def exists(self, path: Path) -> bool:
+        return Path(path).exists()
+
+    def read(self, path: Path) -> str:
+        return Path(path).read_text(encoding="utf-8")
+
+
+def file_key(path: str | Path) -> str:
+    """The key that identifies a file: ``ParseOutcome.per_file`` and the overlay use it.
+
+    A relative path resolves against the working directory. On Windows, case is ignored.
+    """
+    return os.path.normcase(str(Path(path).resolve()))
+
+
+class OverlaySource(FileSource):
+    """Texts given by path, which win over ``fallback`` (by default the disk)."""
+
+    def __init__(self, files: Mapping[str, str], fallback: FileSource = DiskSource()) -> None:
+        self._files = {file_key(path): text for path, text in files.items()}
+        self._fallback = fallback
+
+    def exists(self, path: Path) -> bool:
+        return file_key(path) in self._files or self._fallback.exists(path)
+
+    def read(self, path: Path) -> str:
+        text = self._files.get(file_key(path))
+        return self._fallback.read(path) if text is None else text
+
+
+@dataclass
+class FileParse:
+    """The raw parse of one file of an import closure."""
+    path: str  # as the parser reached it, not resolved
+    text: str  # the original text, before any excision
+    items: list  # transformed top-level items, in source order
+    syntax_error: RecipeError | None
+    excised: tuple[tuple[int, int], ...] = ()  # the (start, end) spans cut out to make the file parse
+
+
+@dataclass
+class ParseOutcome:
+    """Everything ``analyse_string`` found out about a file and its import closure."""
+    program: ProgramContext | None  # None if the entry file has a syntax error and nothing of it parsed
+    per_file: dict[str, FileParse]  # file_key(path) -> raw parse
+    errors: list[RecipeError]  # syntax and semantic errors of all files, sorted like RecipeErrors
+
+
+class _ErrorSink:
+    """Collects errors, each once (the same error can be found through several paths)."""
+
+    def __init__(self) -> None:
+        self.errors: list[RecipeError] = []
+        self._seen: set[tuple] = set()
+
+    def report(self, error: RecipeError) -> None:
+        key = (error.code, error.message, error.span)
+        if key not in self._seen:
+            self._seen.add(key)
+            self.errors.append(error)
+
+
+@dataclass
+class _ParseRun:
+    """State shared by all files of one parse."""
+    sink: _ErrorSink = field(default_factory=_ErrorSink)
+    excise: bool = False  # cut broken statements out instead of raising the syntax error
+    per_file: dict[str, FileParse] = field(default_factory=dict)
+
+
+def _sorted_errors(errors: list[RecipeError]) -> list[RecipeError]:
+    """``errors`` in ``RecipeErrors`` order (by path, start, code)."""
+    return list(RecipeErrors(errors).errors) if errors else []
 
 
 def is_flag_tag(tag: str) -> bool:
@@ -69,14 +168,33 @@ def _tag_spans(parsed_tags) -> dict[str, Span]:
     return spans
 
 
-def _check_query_cost(resource: Resource) -> None:
-    """A ``make`` target may only carry a cost if it is basic."""
+def _without_cost(resource: Resource) -> Resource:
+    """A copy without the cost (recovery for a cost where none is allowed).
+
+    Recovery always changes a copy: the original may sit in a set, and its hash covers the cost and tags.
+    """
+    stripped = copy.copy(resource)
+    stripped.cost = 0.0
+    stripped.cost_unit = None
+    stripped.cost_currency = None
+    return stripped
+
+
+def _check_query_cost(resource: Resource, report: Report = _raise) -> Resource:
+    """A ``make`` target may only carry a cost if it is basic. Returns it, without the cost if it isn't."""
     if resource.cost > 0 and not resource.basic:
-        raise RecipeError(
+        report(RecipeError(
             "cost-on-produced",
             f"Cost can only be specified on basic resources, but '{resource.name}' is not basic",
             resource.tag_spans.get("cost"),
-        )
+        ))
+        return _without_cost(resource)
+    return resource
+
+
+def _checked_query_multiset(multiset: set, report: Report) -> set:
+    """The multiset with every query cost error reported and its cost removed."""
+    return {(qty, _check_query_cost(res, report)) for qty, res in multiset}
 
 
 @dataclass
@@ -121,10 +239,15 @@ class RecipeTransformer(Transformer):
 
     Every model object built from source gets the span of its construct, with
     ``Span.path`` set to the ``file_path`` the parser was given.
+
+    Every error goes to ``report``, which raises by default. A collecting
+    ``report`` returns instead, and the transformer recovers by leaving out the
+    offending part, so no error causes a follow-on error.
     """
-    def __init__(self, file_path: str = "<string>", *args, **kwargs):
+    def __init__(self, file_path: str = "<string>", *args, report: Report = _raise, **kwargs):
         super().__init__(*args, **kwargs)
         self.file_path = file_path
+        self.report = report
         self.macros = {}
 
     def _span(self, start: int, end: int) -> Span:
@@ -134,6 +257,12 @@ class RecipeTransformer(Transformer):
         if getattr(meta, "empty", True):
             return None
         return self._span(meta.start_pos, meta.end_pos)
+
+    def _misplaced_wildcard(self, res: Resource) -> bool:
+        """Report a wildcard outside process inputs. Returns whether ``res`` is one (and so is left out)."""
+        if res.is_wildcard:
+            self.report(RecipeError("wildcard-outside-inputs", WILDCARD_ONLY_IN_INPUTS, res.name_span))
+        return res.is_wildcard
 
     def _tok_span(self, tok) -> Span | None:
         if isinstance(tok, Token) and tok.start_pos is not None:
@@ -146,12 +275,14 @@ class RecipeTransformer(Transformer):
         ident = str(items[0])
         name_span = self._tok_span(items[0])
         if ident in self.macros:
-            raise RecipeError("macro-redefined", f"Macro '{ident}' is already defined.", name_span)
+            # The first definition stays in effect (see the walk in _parse_string_internal).
+            self.report(RecipeError("macro-redefined", f"Macro '{ident}' is already defined.", name_span))
+        multiset = set()
         for item in items[1]:
-            if not isinstance(item, MacroRef) and item[1].is_wildcard:
-                raise RecipeError("wildcard-outside-inputs", WILDCARD_ONLY_IN_INPUTS, item[1].name_span)
-        self.macros[ident] = items[1]
-        return MacroDef(ident, items[1], span=self._meta_span(meta), name_span=name_span)
+            if isinstance(item, MacroRef) or not self._misplaced_wildcard(item[1]):
+                multiset.add(item)
+        self.macros.setdefault(ident, multiset)
+        return MacroDef(ident, multiset, span=self._meta_span(meta), name_span=name_span)
 
     @v_args(meta=True)
     def convert_stmt(self, meta, items):
@@ -165,15 +296,20 @@ class RecipeTransformer(Transformer):
     @v_args(meta=True)
     def intersect_stmt(self, meta, items):
         """Parse an intersect declaration listing flag tags."""
+        tags = set()
         for tok in items:
             tag = str(tok)
             if tag in ("cost", "time"):
-                raise RecipeError("intersect-metric", f"intersect: '{tag}' is a metric, not a flag tag", self._tok_span(tok))
-            if tag in ("basic", "discrete"):
-                raise RecipeError(
+                self.report(RecipeError(
+                    "intersect-metric", f"intersect: '{tag}' is a metric, not a flag tag", self._tok_span(tok)
+                ))
+            elif tag in ("basic", "discrete"):
+                self.report(RecipeError(
                     "intersect-property", f"intersect: '{tag}' is a definition property, not a flag tag", self._tok_span(tok)
-                )
-        return IntersectDecl(frozenset(str(t) for t in items), span=self._meta_span(meta))
+                ))
+            else:
+                tags.add(tag)
+        return IntersectDecl(frozenset(tags), span=self._meta_span(meta))
 
     @v_args(meta=True)
     def propagation_stmt(self, meta, items):
@@ -281,7 +417,7 @@ class RecipeTransformer(Transformer):
                     cost = val_num
                     cost_currency = unit_str
                 elif key == "time":
-                    raise RecipeError("time-on-resource", "Resources cannot have a time tag", t.span)
+                    self.report(RecipeError("time-on-resource", "Resources cannot have a time tag", t.span))
                 else:
                     tag_val = Quantity(val_num, unit_str).to_base_unit().val if unit_str else val_num
                     if is_basic and qty.val > 0:
@@ -435,45 +571,8 @@ class RecipeTransformer(Transformer):
 
         # Tag-only headers have no label; drop the "<label>: " prefix rather than print ": ...".
         prefix = f"{name}: " if name else ""
-        for item in out:
-            if isinstance(item, MacroRef):
-                continue
-            res = item[1]
-            if res.is_wildcard:
-                raise RecipeError("wildcard-outside-inputs", WILDCARD_ONLY_IN_INPUTS, res.name_span)
-            contradicted = sorted(res.tags & res.negated_tags)
-            if contradicted:
-                raise RecipeError(
-                    "output-tag-contradiction",
-                    f"{prefix}output '{res.name}' both sets and negates '{contradicted[0]}'",
-                    res.tag_spans.get(_negated_key(contradicted[0])),
-                )
-        for item in inp:
-            if isinstance(item, MacroRef):
-                continue
-            res = item[1]
-            if not res.is_wildcard:
-                continue
-            if res.basic:
-                raise RecipeError(
-                    "wildcard-basic", f"{prefix}wildcard {res.name} cannot be basic", join_spans(res.name_span, res.basic_span)
-                )
-            if not any(is_flag_tag(t) for t in res.tags):
-                raise RecipeError(
-                    "wildcard-no-tags", f"{prefix}wildcard {res.name} needs at least one required tag", res.name_span
-                )
-
-        # Ensure no non-basic resource has cost in the transition
-        for item in (inp | out):
-            if isinstance(item, MacroRef):
-                continue
-            qty, res = item
-            if not res.basic and res.cost > 0:
-                raise RecipeError(
-                    "cost-on-produced",
-                    f"Non-basic resource '{res.name}' cannot have a cost in a transition.",
-                    res.tag_spans.get("cost"),
-                )
+        inp = self._checked_side(inp, lambda res: self._checked_input(res, prefix))
+        out = self._checked_side(out, lambda res: self._checked_output(res, prefix))
 
         return Process(
             name,
@@ -489,6 +588,62 @@ class RecipeTransformer(Transformer):
             name_span=name_span,
             tag_spans=_tag_spans(parsed_tags),
         )
+
+    def _checked_side(self, multiset: set, check: Callable[[Resource], Resource | None]) -> set:
+        """One side of a process with its errors reported and the offending parts left out.
+
+        ``check`` returns the resource to keep (a copy if something was removed), or None to leave it out.
+        """
+        checked = set()
+        for item in multiset:
+            if isinstance(item, MacroRef):
+                checked.add(item)
+                continue
+            qty, res = item
+            res = check(res)
+            if res is None:
+                continue
+            if not res.basic and res.cost > 0:
+                self.report(RecipeError(
+                    "cost-on-produced",
+                    f"Non-basic resource '{res.name}' cannot have a cost in a transition.",
+                    res.tag_spans.get("cost"),
+                ))
+                res = _without_cost(res)
+            checked.add((qty, res))
+        return checked
+
+    def _checked_output(self, res: Resource, prefix: str) -> Resource | None:
+        if self._misplaced_wildcard(res):
+            return None
+        contradicted = sorted(res.tags & res.negated_tags)
+        if not contradicted:
+            return res
+        for tag in contradicted:
+            self.report(RecipeError(
+                "output-tag-contradiction",
+                f"{prefix}output '{res.name}' both sets and negates '{tag}'",
+                res.tag_spans.get(_negated_key(tag)),
+            ))
+        res = copy.copy(res)
+        res.negated_tags = res.negated_tags - set(contradicted)
+        return res
+
+    def _checked_input(self, res: Resource, prefix: str) -> Resource | None:
+        if not res.is_wildcard:
+            return res
+        if res.basic:
+            self.report(RecipeError(
+                "wildcard-basic", f"{prefix}wildcard {res.name} cannot be basic", join_spans(res.name_span, res.basic_span)
+            ))
+            res = copy.copy(res)
+            res.tags = res.tags - {"basic"}
+        if not any(is_flag_tag(t) for t in res.tags):
+            self.report(RecipeError(
+                "wildcard-no-tags", f"{prefix}wildcard {res.name} needs at least one required tag", res.name_span
+            ))
+            return None
+        return res
 
     @v_args(meta=True)
     def query(self, meta, items):
@@ -509,13 +664,15 @@ class RecipeTransformer(Transformer):
                     multiset = item
 
         # Ensure no non-basic resource has cost in the query
+        checked = set()
         for item in multiset:
-            if isinstance(item, MacroRef):
-                continue
-            qty, res = item
-            if res.is_wildcard:
-                raise RecipeError("wildcard-outside-inputs", WILDCARD_ONLY_IN_INPUTS, res.name_span)
-            _check_query_cost(res)
+            if not isinstance(item, MacroRef):
+                qty, res = item
+                if self._misplaced_wildcard(res):
+                    continue
+                item = (qty, _check_query_cost(res, self.report))
+            checked.add(item)
+        multiset = checked
 
         goals = []
         if parsed_tags:
@@ -555,8 +712,8 @@ class RecipeTransformer(Transformer):
     def def_stmt(self, meta, items):
         """Parse a standalone basic resource definition."""
         qty, resource = items[0]
-        if resource.is_wildcard:
-            raise RecipeError("wildcard-outside-inputs", WILDCARD_ONLY_IN_INPUTS, resource.name_span)
+        if self._misplaced_wildcard(resource):
+            return None  # the definition is left out
         supplier = None
         for item in items[1:]:
             if isinstance(item, tuple) and item[0] == "supplier":
@@ -642,7 +799,7 @@ class RecipeTransformer(Transformer):
 
     def program(self, items):
         """Parse a complete resource flow program."""
-        return list(items)
+        return [item for item in items if item is not None]
 
 
 
@@ -697,6 +854,102 @@ def _unwrap_visit_error(exc: VisitError) -> Exception:
     return exc.orig_exc if isinstance(exc.orig_exc, ValueError) else exc
 
 
+def _excision_spans(text: str, error: RecipeError) -> list[tuple[int, int]]:
+    """What to cut out of ``text`` so that it gets past ``error`` (ADR-0011 D7).
+
+    Unmatched braces are cut on their own, so a module's contents stay. Otherwise
+    the statement around the error goes. If the error is a missing ``;`` (zero-width,
+    before the end of the text), the statement ends at the error: the next one,
+    where Lark noticed it, is kept.
+    """
+    from .analysis.excise import statement_bounds, unmatched_braces
+
+    braces = unmatched_braces(text)
+    if braces:
+        return [(issue.start, issue.end) for issue in braces]
+    offset = error.span.start
+    start, end = statement_bounds(text, offset)
+    if error.span.end == offset < len(text):
+        end = offset
+    return [(start, end)]
+
+
+class _MacroExpander:
+    """Replaces macro references with their resources, reporting what can't be expanded.
+
+    An undefined macro expands to nothing, and so does every macro of a cycle; each
+    cycle is reported once.
+    """
+
+    def __init__(self, macros: dict[str, MacroDef], report: Report) -> None:
+        self.macros = macros
+        self.report = report
+        self._in_cycle: set[str] = set()
+        self._reported_cycles: set[frozenset[str]] = set()
+
+    def expand(self, mset: set, visited: tuple[str, ...] = ()) -> set:
+        """Each expanded resource is a copy carrying the span of the reference at the
+        use site, and ``macro_origin`` pointing at the referenced ``let`` name.
+        """
+        expanded = set()
+        for item in mset:
+            if not isinstance(item, MacroRef):
+                expanded.add(item)
+                continue
+            ident = item.ident
+            if ident not in self.macros:
+                self.report(RecipeError(
+                    "macro-undefined", f"Macro '{ident}' is used before declaration or not defined.", item.span
+                ))
+                continue
+            if ident in visited:
+                self._cycle([*visited, ident])
+                continue
+            if ident in self._in_cycle:
+                continue
+            macro = self.macros[ident]
+            inner = self.expand(macro.multiset, (*visited, ident))
+            if ident in self._in_cycle:  # found while expanding it
+                continue
+            for qty, res in inner:
+                res = copy.copy(res)
+                res.span = res.name_span = item.span
+                res.macro_origin = macro.name_span
+                expanded.add((qty, res))
+        return expanded
+
+    def _cycle(self, path: list[str]) -> None:
+        members = frozenset(path[path.index(path[-1]):-1])
+        self._in_cycle |= members
+        if members not in self._reported_cycles:
+            self._reported_cycles.add(members)
+            self.report(self._cycle_error(path))
+
+    def _cycle_error(self, path: list[str]) -> RecipeError:
+        """A macro-cycle error on the cycle's first ``let`` in source order, related to the others.
+
+        The span doesn't depend on which reference the expansion reached first.
+        """
+        def position(name: str) -> tuple[str, int]:
+            span = self.macros[name].name_span
+            return span.path, span.start
+
+        cycle = path[path.index(path[-1]):-1]
+        first = cycle.index(min(cycle, key=position))
+        cycle = cycle[first:] + cycle[:first]
+        related = tuple(
+            (f"Macro '{name}' is part of the cycle", self.macros[name].name_span)
+            for name in cycle[1:]
+            if self.macros[name].name_span is not None
+        )
+        return RecipeError(
+            "macro-cycle",
+            f"Cyclic macro definition detected: {' -> '.join(path)}",
+            self.macros[cycle[0]].name_span,
+            related=related,
+        )
+
+
 def _compile_grammars(grammar: str) -> tuple[Lark, Lark]:
     """Compile the program grammar and the --variants argument grammar."""
     program = Lark(grammar, start="program", propagate_positions=True)
@@ -720,8 +973,12 @@ def _default_grammars() -> tuple[Lark, Lark]:
 
 
 class RecipeParser:
-    """Parses a Resource Flow DSL file into domain models using Lark."""
-    def __init__(self, grammar_path: str | None = None) -> None:
+    """Parses a Resource Flow DSL file into domain models using Lark.
+
+    Files are read through ``source`` (the disk by default), so an editor can supply unsaved text.
+    """
+    def __init__(self, source: FileSource | None = None, *, grammar_path: str | None = None) -> None:
+        self.source = source if source is not None else DiskSource()
         if grammar_path is None:
             self.lark, self.variants_lark = _default_grammars()
         else:
@@ -777,71 +1034,66 @@ class RecipeParser:
             return new_items, inherited_tags, inherited_supplier
         return items, set(), None
 
-    @staticmethod
-    def _expand_multiset(mset: set, available_macros: dict[str, MacroDef], visited_macros: list = None) -> set:
-        """Replace macro references with their resources.
-
-        Each expanded resource is a copy carrying the span of the reference at the
-        use site, and ``macro_origin`` pointing at the referenced ``let`` name.
-        """
-        if visited_macros is None:
-            visited_macros = []
-        expanded = set()
-        for item in mset:
-            if isinstance(item, MacroRef):
-                ident = item.ident
-                if ident not in available_macros:
-                    raise RecipeError(
-                        "macro-undefined", f"Macro '{ident}' is used before declaration or not defined.", item.span
-                    )
-                if ident in visited_macros:
-                    raise RecipeParser._macro_cycle_error(visited_macros + [ident], available_macros)
-                macro = available_macros[ident]
-                for qty, res in RecipeParser._expand_multiset(macro.multiset, available_macros, visited_macros + [ident]):
-                    res = copy.copy(res)
-                    res.span = res.name_span = item.span
-                    res.macro_origin = macro.name_span
-                    expanded.add((qty, res))
-            else:
-                expanded.add(item)
-        return expanded
-
-    @staticmethod
-    def _macro_cycle_error(path: list[str], available_macros: dict[str, MacroDef]) -> RecipeError:
-        """A macro-cycle error on the cycle's first ``let`` in source order, related to the others.
-
-        The span doesn't depend on which reference the expansion reached first.
-        """
-        def position(name: str) -> tuple[str, int]:
-            span = available_macros[name].name_span
-            return span.path, span.start
-
-        cycle = path[path.index(path[-1]):-1]
-        first = cycle.index(min(cycle, key=position))
-        cycle = cycle[first:] + cycle[:first]
-        related = tuple(
-            (f"Macro '{name}' is part of the cycle", available_macros[name].name_span)
-            for name in cycle[1:]
-            if available_macros[name].name_span is not None
-        )
-        return RecipeError(
-            "macro-cycle",
-            f"Cyclic macro definition detected: {' -> '.join(path)}",
-            available_macros[cycle[0]].name_span,
-            related=related,
-        )
-
     def parse_file(self, file_path: str) -> ProgramContext:
-        """Parse a DSL file and return the parsed program context."""
-        return self._build_context(self._parse_file_internal(file_path, {}, is_entry=True))
+        """Parse a DSL file and return the parsed program context. Raises the first error."""
+        return self._parse_entry(
+            lambda run: self._parse_file_internal(file_path, {}, is_entry=True, run=run), collect=False
+        )
 
-    def parse_string(self, content: str, file_path: str) -> ProgramContext:
-        """Parse a DSL string with a given base file path and return the parsed program context."""
-        return self._build_context(self._parse_string_internal(content, file_path, {}, is_entry=True))
+    def parse_string(self, content: str, file_path: str, *, collect: bool = False) -> ProgramContext:
+        """Parse a DSL string with a given base file path and return the parsed program context.
+
+        Without ``collect``, the first error is raised. With it, all semantic errors of
+        the file and its imports are raised together as ``RecipeErrors``. A syntax error
+        ends the parse either way: it is raised alone.
+        """
+        return self._parse_entry(
+            lambda run: self._parse_string_internal(content, file_path, {}, is_entry=True, run=run), collect=collect
+        )
+
+    def analyse_string(self, content: str, file_path: str) -> ParseOutcome:
+        """Parse ``content`` and its import closure for the editor. Never raises a recipe error.
+
+        A syntax error is recorded and its statement cut out, so the rest of each file
+        is still parsed and checked (ADR-0011 D7, D8).
+        """
+        run = _ParseRun(excise=True)
+        program = None
+        try:
+            res = self._parse_string_internal(content, file_path, {}, is_entry=True, run=run)
+            entry = run.per_file.get(file_key(file_path))
+            if entry is not None and (entry.items or entry.syntax_error is None):
+                program = self._build_context(res, run.sink.report)
+        except RecipeErrors as errors:
+            for error in errors.errors:
+                run.sink.report(error)
+        except RecipeError as error:
+            run.sink.report(error)
+        return ParseOutcome(program, run.per_file, _sorted_errors(run.sink.errors))
+
+    def _parse_entry(self, parse: Callable[[_ParseRun], ParseResult], collect: bool) -> ProgramContext:
+        """Run ``parse`` collecting every error, then raise them as ``parse_string`` describes.
+
+        Without ``collect``, the error raised is the first in collect order, so the CLI
+        names the same error the editor lists first (spec invariant I4).
+        """
+        run = _ParseRun()
+        try:
+            ctx = self._build_context(parse(run), run.sink.report)
+        except RecipeError as error:  # a syntax error, which nothing can be checked past
+            if collect:
+                raise RecipeErrors([error]) from None
+            raise
+        if run.sink.errors:
+            errors = RecipeErrors(run.sink.errors)
+            if collect:
+                raise errors
+            raise errors.errors[0]
+        return ctx
 
     @staticmethod
-    def _build_context(res: ParseResult) -> ProgramContext:
-        """Assemble the program context and raise the first currency error, if any."""
+    def _build_context(res: ParseResult, report: Report = _raise) -> ProgramContext:
+        """Assemble the program context and report its currency errors."""
         ctx = ProgramContext(
             resources=res.resources,
             processes=res.global_processes,
@@ -851,25 +1103,84 @@ class RecipeParser:
             intersect_tags=res.intersect_tags,
             propagation=True if res.propagation is None else res.propagation,
         )
-        errors = check_currencies(ctx)
-        if errors:
-            raise errors[0]
+        for error in check_currencies(ctx):
+            report(error)
         return ctx
 
-    def _parse_file_internal(self, file_path: str, _cache: dict[str, ParseResult], is_entry: bool = False) -> ParseResult:
-        content = Path(file_path).read_text(encoding="utf-8")
-        return self._parse_string_internal(content, file_path, _cache, is_entry=is_entry)
+    def _parse_file_internal(
+        self, file_path: str, _cache: dict[str, ParseResult], is_entry: bool = False, run: _ParseRun | None = None
+    ) -> ParseResult:
+        content = self.source.read(Path(file_path))
+        return self._parse_string_internal(content, file_path, _cache, is_entry=is_entry, run=run)
 
-    def _parse_import(self, target_path: Path, imp: Import, _cache: dict[str, ParseResult]) -> None:
-        """Parse an imported file into the cache; a missing file is an import-not-found error."""
+    def _parse_import(self, target_path: Path, imp: Import, _cache: dict[str, ParseResult], run: _ParseRun) -> bool:
+        """Parse an imported file into the cache. A missing file is reported as import-not-found."""
         try:
-            # Only reading this file can raise it: nested imports are already RecipeErrors.
-            self._parse_file_internal(str(target_path), _cache)
+            content = self.source.read(target_path)
         except FileNotFoundError as exc:
-            raise RecipeError("import-not-found", str(exc), imp.name_span) from None
+            run.sink.report(RecipeError("import-not-found", str(exc), imp.name_span))
+            return False
+        self._parse_string_internal(content, str(target_path), _cache, run=run)
+        return True
 
-    def _parse_string_internal(self, content: str, file_path: str, _cache: dict[str, ParseResult], is_entry: bool = False) -> ParseResult:
-        target_resolved = str(Path(file_path).resolve())
+    def _parse_tree(self, text: str, file_path: str, excising: bool) -> tuple[Tree | None, RecipeError | None, tuple]:
+        """Parse ``text`` into ``(tree, first syntax error, excised spans)``.
+
+        Without ``excising``, a syntax error is raised. With it, the failing statement
+        (or the unmatched braces) is cut out and the rest parsed again, up to
+        ``MAX_EXCISIONS`` times. The tree is None if the text still doesn't parse.
+        """
+        # Imported here: the analysis package will import this module (ADR-0011 D2).
+        from .analysis.excise import excise
+        from .analysis.syntax_messages import from_lark
+
+        try:
+            return self.lark.parse(text), None, ()
+        except UnexpectedInput as exc:
+            first = from_lark(exc, text, file_path)
+        if not excising:
+            raise first
+        error, current, excised = first, text, []
+        for _ in range(MAX_EXCISIONS):
+            cuts = _excision_spans(current, error)
+            cut_text = current
+            for start, end in cuts:
+                cut_text = excise(cut_text, start, end)
+            if cut_text == current:  # nothing left to cut
+                break
+            current = cut_text
+            excised.extend(cuts)
+            try:
+                return self.lark.parse(current), first, tuple(excised)
+            except UnexpectedInput as exc:
+                error = from_lark(exc, current, file_path)
+        return None, first, tuple(excised)
+
+    def _transform(self, tree: Tree | None, file_path: str, report: Report) -> list:
+        if tree is None:
+            return []
+        try:
+            return RecipeTransformer(file_path, report=report).transform(tree)
+        except VisitError as exc:
+            error = _unwrap_visit_error(exc)
+            if not isinstance(error, RecipeError):
+                raise error from None
+            # A check without its own recovery: the file contributes nothing.
+            report(error)
+            return []
+
+    def _parse_string_internal(
+        self,
+        content: str,
+        file_path: str,
+        _cache: dict[str, ParseResult],
+        is_entry: bool = False,
+        run: _ParseRun | None = None,
+    ) -> ParseResult:
+        if run is None:
+            run = _ParseRun()
+        report = run.sink.report
+        target_resolved = file_key(file_path)
         if target_resolved in _cache:
             cached = _cache[target_resolved]
             return ParseResult(
@@ -882,11 +1193,11 @@ class RecipeParser:
         # Add empty entry to break circular imports immediately
         _cache[target_resolved] = ParseResult()
 
-        tree = self.lark.parse(content)
-        try:
-            items = RecipeTransformer(file_path).transform(tree)
-        except VisitError as exc:
-            raise _unwrap_visit_error(exc) from None
+        tree, syntax_error, excised = self._parse_tree(content, file_path, run.excise)
+        if syntax_error is not None:
+            report(syntax_error)
+        items = self._transform(tree, file_path, report)
+        run.per_file[target_resolved] = FileParse(file_path, content, list(items), syntax_error, excised)
 
         items, file_inherited_tags, file_inherited_supplier = self._merge_implicit_file_module(items, file_path)
 
@@ -940,23 +1251,25 @@ class RecipeParser:
                     defs.append(item)
                     modules_map[mod_key].defs.append(item)
                 elif isinstance(item, MacroDef):
-                    modules_map[mod_key].macros[item.name] = item
+                    # A redefinition was reported by the transformer; the first one stays.
+                    modules_map[mod_key].macros.setdefault(item.name, item)
                 elif isinstance(item, IntersectDecl):
                     intersect_tags.update(item.tags)
                 elif isinstance(item, PropagationDecl):
                     if current_path or not is_entry:
-                        raise RecipeError(
+                        report(RecipeError(
                             "propagation-not-entry",
                             f"propagation may only be set in the entry file (found in {file_name})",
                             item.span,
-                        )
-                    if propagation_decl is not None:
-                        raise RecipeError(
+                        ))
+                    elif propagation_decl is not None:
+                        report(RecipeError(
                             "propagation-duplicate",
                             f"propagation is already set (line {propagation_decl.line})",
                             item.span,
-                        )
-                    propagation_decl = item
+                        ))
+                    else:
+                        propagation_decl = item
                 elif isinstance(item, ConvertStatement):
                     converts.append(item)
                     modules_map[mod_key].converts.append(item)
@@ -1005,21 +1318,22 @@ class RecipeParser:
                         target_path = Path(file_path).parent / imp.module_name
                         
                         # Implicit .rf resolution
-                        if not target_path.exists() and not target_path.name.endswith(".rf"):
+                        if not self.source.exists(target_path) and not target_path.name.endswith(".rf"):
                             target_path_with_ext = target_path.with_suffix(".rf")
-                            if target_path_with_ext.exists():
+                            if self.source.exists(target_path_with_ext):
                                 target_path = target_path_with_ext
                             elif imp.is_file:
                                 target_path = target_path_with_ext
 
-                        if not target_path.exists() and not imp.is_file:
+                        if not self.source.exists(target_path) and not imp.is_file:
                             target_path = target_path.with_suffix(".rf")
-                            
-                        target_resolved_path = str(target_path.resolve())
-                        
+
+                        target_resolved_path = file_key(str(target_path))
+
                         if target_resolved_path not in _cache:
-                            self._parse_import(target_path, imp, _cache)
-                        
+                            if not self._parse_import(target_path, imp, _cache, run):
+                                continue  # reported as import-not-found; the other imports still resolve
+
                         target_res = _cache[target_resolved_path]
                         queries.append(target_res.query)
                         intersect_tags.update(target_res.intersect_tags)
@@ -1058,15 +1372,15 @@ class RecipeParser:
             all_macros.update(modules_map[""].macros)
         all_macros.update(global_exports.macros)
 
+        expander = _MacroExpander(all_macros, report)
         for p in all_owned_processes + all_reexported_processes:
-            p.inp = self._expand_multiset(p.inp, all_macros)
-            p.out = self._expand_multiset(p.out, all_macros)
+            p.inp = expander.expand(p.inp)
+            p.out = expander.expand(p.out)
 
         combined_query = Query(set())
         for q in queries:
-            q.query = self._expand_multiset(q.query, all_macros)
-            for _, res in q.query:  # resources that came from a macro weren't checked yet
-                _check_query_cost(res)
+            # Resources that came from a macro weren't checked yet.
+            q.query = _checked_query_multiset(expander.expand(q.query), report)
             combined_query.add(q)
             
         resources: set[Resource] = set()
