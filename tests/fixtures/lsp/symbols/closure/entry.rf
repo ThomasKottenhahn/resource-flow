@@ -1,0 +1,4 @@
+use ./lib;
+
+def 1 egg at Lidl;
+make 1 broth;
