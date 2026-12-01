@@ -99,7 +99,7 @@ from lark.exceptions import VisitError
 
 
 def test_resource_time_tag_forbidden(tmp_path):
-    recipe_content = "cut: 100 g A [time: 5 min] -> 100 g B; make 100 g B;"
+    recipe_content = "cut: 100 g A * [time: 5 min] -> 100 g B; make 100 g B;"
     recipe_file = tmp_path / "test_invalid_tag.rf"
     recipe_file.write_text(recipe_content, encoding="utf-8")
 
@@ -162,7 +162,7 @@ def test_batch_cost_normalization_parsing(tmp_path):
 
 
 def test_non_basic_resource_cost_forbidden(tmp_path):
-    recipe_content = "prep: 300 g carrots [cost: 20.00] -> 280 g peeled_carrots; make 280 g peeled_carrots;"
+    recipe_content = "prep: 300 g carrots [cost: 20.00] -> 280 g peeled_carrots; make 280 g peeled_carrots; def 1 g carrots;"
     recipe_file = tmp_path / "test_non_basic_cost.rf"
     recipe_file.write_text(recipe_content, encoding="utf-8")
 
@@ -175,7 +175,7 @@ def test_parse_general_goals(tmp_path):
     from resource_flow.models import AggregateGoal, RelationalGoal
 
     recipe_content = """
-    P1: 100 g A -> 100 g B;
+    P1: 100 g A * -> 100 g B;
     [min manual_labour, max throughput, cost <= 10, time < 30 min, cheapest] make 100 g B;
     """
     recipe_file = tmp_path / "test_goals.rf"
@@ -198,7 +198,7 @@ def test_parser_tools(tmp_path):
     from resource_flow.models import Tool
     recipe_content = """
     cut: 500 g carrots * -> 450 g carrots [cut] with knife, 2 piece clamp;
-    make 1 kg cake using knife, oven, 2 oven_mits;
+    make 1 kg cake * using knife, oven, 2 oven_mits;
     """
     recipe_file = tmp_path / "test_tools.rf"
     recipe_file.write_text(recipe_content, encoding="utf-8")
@@ -228,7 +228,7 @@ def test_module_processes_not_in_scope(tmp_path):
     mod prep {
         peel: 300 g carrots * -> 280 g peeled_carrots;
     }
-    cook: 280 g peeled_carrots -> 700 g carrot_soup;
+    cook: 280 g peeled_carrots * -> 700 g carrot_soup;
     make 700 g carrot_soup;
     """
     recipe_file = tmp_path / "test_module.rf"
@@ -275,7 +275,7 @@ def test_module_processes_with_import_specific(tmp_path):
         chop: 280 g peeled_carrots -> 280 g chopped_carrots;
     }
     use prep::{peel};
-    make 700 g carrot_soup;
+    make 700 g carrot_soup *;
     """
     recipe_file = tmp_path / "test_module_use_specific.rf"
     recipe_file.write_text(recipe_content, encoding="utf-8")
@@ -288,7 +288,7 @@ def test_module_processes_with_import_specific(tmp_path):
 
 def test_let_macro_multiset(tmp_path):
     recipe_content = """
-    let veggies = 300 g carrots, 200 g potatoes;
+    let veggies = 300 g carrots *, 200 g potatoes *;
     prep: veggies -> 450 g chopped_veggies;
     make 450 g chopped_veggies;
     """
@@ -586,9 +586,9 @@ def test_defaulting_to_piece_for_unitless():
 @pytest.mark.parametrize(
     "code",
     [
-        pytest.param("-- leading comment\nmake 1 cake;", id="comment-at-start"),
-        pytest.param("make 1 cake; -- trailing comment", id="comment-after-code"),
-        pytest.param("make 1 cake [cheapest]; -- has [tags] and ; inside", id="comment-with-syntax-chars"),
+        pytest.param("-- leading comment\nmake 1 cake *;", id="comment-at-start"),
+        pytest.param("make 1 cake *; -- trailing comment", id="comment-after-code"),
+        pytest.param("make 1 cake * [cheapest]; -- has [tags] and ; inside", id="comment-with-syntax-chars"),
     ],
 )
 def test_line_comments_are_ignored(code):

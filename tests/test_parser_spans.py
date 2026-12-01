@@ -68,19 +68,20 @@ CLI_CASES = [
     pytest.param(
         {"macro.rf": "a: y -> 1 b;\nmake 1 b;\n"},
         "macro.rf",
-        "Error: Macro 'y' is used before declaration or not defined.\n",
+        "Error: Macro 'y' is used before declaration or not defined.\n  --> macro.rf:1:4\n",
         id="T-002-macro-undefined",
     ),
     pytest.param(
         {"prop/entry.rf": "use ./lib;\nmake 1 b;\n", "prop/lib.rf": "propagation off;\np: 1 a* -> 1 b;\n"},
         "prop/entry.rf",
-        "Error: propagation may only be set in the entry file (found in lib.rf)\n",
+        "Error: propagation may only be set in the entry file (found in lib.rf)\n"
+        f"  --> {Path('prop', 'lib.rf')}:1:1\n",
         id="T-002-propagation-in-import",
     ),
     pytest.param(
         {"missing.rf": "use ./nope;\nmake 1 b;\n"},
         "missing.rf",
-        "Error: [Errno 2] No such file or directory: 'nope.rf'\n",
+        "Error: [Errno 2] No such file or directory: 'nope.rf'\n  --> missing.rf:1:5\n",
         id="T-002-missing-import",
     ),
 ]

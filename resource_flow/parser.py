@@ -76,6 +76,7 @@ class FileParse:
     items: list  # transformed top-level items, in source order
     syntax_error: RecipeError | None
     excised: tuple[tuple[int, int], ...] = ()  # the (start, end) spans cut out to make the file parse
+    tree: Tree | None = field(default=None, repr=False)  # the Lark tree behind items, for token positions
 
 
 @dataclass
@@ -106,6 +107,7 @@ class _ParseRun:
     sink: _ErrorSink = field(default_factory=_ErrorSink)
     excise: bool = False  # cut broken statements out instead of raising the syntax error
     per_file: dict[str, FileParse] = field(default_factory=dict)
+    entry_path: str = ""  # the entry file, as given
 
 
 def _sorted_errors(errors: list[RecipeError]) -> list[RecipeError]:
@@ -1063,7 +1065,7 @@ class RecipeParser:
             res = self._parse_string_internal(content, file_path, {}, is_entry=True, run=run)
             entry = run.per_file.get(file_key(file_path))
             if entry is not None and (entry.items or entry.syntax_error is None):
-                program = self._build_context(res, run.sink.report)
+                program = self._build_context(res, run)
         except RecipeErrors as errors:
             for error in errors.errors:
                 run.sink.report(error)
@@ -1079,7 +1081,7 @@ class RecipeParser:
         """
         run = _ParseRun()
         try:
-            ctx = self._build_context(parse(run), run.sink.report)
+            ctx = self._build_context(parse(run), run)
         except RecipeError as error:  # a syntax error, which nothing can be checked past
             if collect:
                 raise RecipeErrors([error]) from None
@@ -1092,8 +1094,10 @@ class RecipeParser:
         return ctx
 
     @staticmethod
-    def _build_context(res: ParseResult, report: Report = _raise) -> ProgramContext:
-        """Assemble the program context and report its currency errors."""
+    def _build_context(res: ParseResult, run: _ParseRun) -> ProgramContext:
+        """Assemble the program context and report its currency and static-check errors."""
+        from .checks import static_checks  # imported here: checks imports this module
+
         ctx = ProgramContext(
             resources=res.resources,
             processes=res.global_processes,
@@ -1104,7 +1108,9 @@ class RecipeParser:
             propagation=True if res.propagation is None else res.propagation,
         )
         for error in check_currencies(ctx):
-            report(error)
+            run.sink.report(error)
+        for error in static_checks(ctx, run.per_file, run.entry_path, run.sink.errors):
+            run.sink.report(error)
         return ctx
 
     def _parse_file_internal(
@@ -1179,6 +1185,8 @@ class RecipeParser:
     ) -> ParseResult:
         if run is None:
             run = _ParseRun()
+        if is_entry:
+            run.entry_path = file_path
         report = run.sink.report
         target_resolved = file_key(file_path)
         if target_resolved in _cache:
@@ -1197,7 +1205,7 @@ class RecipeParser:
         if syntax_error is not None:
             report(syntax_error)
         items = self._transform(tree, file_path, report)
-        run.per_file[target_resolved] = FileParse(file_path, content, list(items), syntax_error, excised)
+        run.per_file[target_resolved] = FileParse(file_path, content, list(items), syntax_error, excised, tree)
 
         items, file_inherited_tags, file_inherited_supplier = self._merge_implicit_file_module(items, file_path)
 

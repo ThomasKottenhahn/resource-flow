@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import io
 from pathlib import Path
 import sys
+from .errors import RecipeError
 from .models import ProgramContext
 from .parser import RecipeParser
 from .solvers import LocalSearchSolver, RecipeSolver, Solver
@@ -20,6 +21,20 @@ def _output_file(output: str, filename: str) -> Path:
         return output_path / filename
     output_path.parent.mkdir(parents=True, exist_ok=True)
     return output_path.with_name(f"{output_path.name}_{filename}")
+
+
+def _location(error: Exception) -> str | None:
+    """``path:line:column`` (1-based, in code points) of an error with a span, else None."""
+    if not isinstance(error, RecipeError) or error.span is None:
+        return None
+    try:
+        # Read as the parser does (universal newlines), so the offsets match.
+        text = Path(error.span.path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    line = text.count("\n", 0, error.span.start) + 1
+    column = error.span.start - text.rfind("\n", 0, error.span.start)
+    return f"{error.span.path}:{line}:{column}"
 
 
 def _run_variants(ctx: ProgramContext, args: argparse.Namespace) -> None:
@@ -117,6 +132,9 @@ def main() -> None:
 
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
+        location = _location(e)
+        if location is not None:
+            print(f"  --> {location}", file=sys.stderr)
         sys.exit(1)
 
 

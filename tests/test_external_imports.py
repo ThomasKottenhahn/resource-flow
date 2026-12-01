@@ -24,7 +24,7 @@ def test_external_import_specific(tmp_path):
     sub_file = tmp_path / "sub.rf"
     sub_file.write_text("""
     p1: 100 g A * -> 100 g B;
-    p2: 100 g B -> 100 g C;
+    p2: 100 g B * -> 100 g C;
     """, encoding="utf-8")
 
     main_file = tmp_path / "main.rf"
