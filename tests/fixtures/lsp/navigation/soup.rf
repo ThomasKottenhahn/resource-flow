@@ -1,0 +1,17 @@
+use ./shops/lidl;
+use ./shops/aldi;
+use kitchen::chop;
+
+def 1 kg dirty carrots;
+def 2 kg onions at Lidl;
+wash: 1 kg dirty carrots -> 1 kg carrots;
+let veggies = 300 g carrots;
+
+mod kitchen {
+    chop [time: 5 min, organic]: 1 kg carrots -> 1 kg chopped carrots;
+}
+
+intersect organic;
+convert 1 EUR = 7.5 DKK;
+
+make 1 kg chopped carrots [cheapest];
