@@ -1,0 +1,3 @@
+def 300 g carrots [organic, cost: 20] at Lidl;
+let lidlbox = 2 carrots;
+mod fresh { def 1 kg apples; }
