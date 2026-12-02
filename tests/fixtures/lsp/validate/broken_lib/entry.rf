@@ -1,0 +1,2 @@
+use ./lib;
+make 1 y;

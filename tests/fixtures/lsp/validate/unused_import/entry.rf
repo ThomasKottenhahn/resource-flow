@@ -1,0 +1,3 @@
+use ./aldi;
+def 1 x;
+make 1 x;

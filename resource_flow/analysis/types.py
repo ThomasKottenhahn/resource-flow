@@ -43,6 +43,7 @@ TokenType = Literal[
     "number",
 ]
 TokenModifier = Literal["declaration", "readonly"]
+DiagnosticTag = Literal["unnecessary"]
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class Diagnostic:
     message: str
     source: str = "resource-flow"
     related: tuple[RelatedInfo, ...] = ()
+    tags: tuple[DiagnosticTag, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -92,6 +94,8 @@ class Diagnostic:
         }
         if self.related:
             data["relatedInformation"] = [info.to_json() for info in self.related]
+        if self.tags:
+            data["tags"] = list(self.tags)
         return data
 
 

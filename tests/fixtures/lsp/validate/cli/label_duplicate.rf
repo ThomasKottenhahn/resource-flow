@@ -1,0 +1,4 @@
+def 1 x;
+a: 1 x -> 1 y;
+a: 1 x -> 1 z;
+make 1 y;

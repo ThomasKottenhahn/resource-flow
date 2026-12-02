@@ -1,0 +1,2 @@
+use ./a;
+make 1 y;

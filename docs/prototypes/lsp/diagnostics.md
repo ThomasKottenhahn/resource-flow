@@ -54,7 +54,7 @@ The expected list shows at most 6 items, then "…". Relational operators are gr
 |------|---------|----------|-------|
 | `label-duplicate` | `a: x -> y;` twice in one module | error (CLI too) | per module |
 | `resource-no-source` | `make 1 bread;` with no process producing `bread` and no `def` | error (CLI too) | only resources reachable backwards from the entry file's `make` statements, in the merged program. Files without `make` never report it. |
-| `import-has-errors` | `use ./shops/lidl;` where `lidl.rf` has errors | error | one per `use`, on the import source span: "shops/lidl.rf has 2 errors", with `relatedInformation` linking each error in the imported file. The importer's other checks still run on whatever parsed in the imported file. |
+| `import-has-errors` | `use ./shops/lidl;` where `lidl.rf` has errors | error | one per `use`, on the import source span: "./shops/lidl.rf has 2 errors" (the source as written, plus `.rf`), with `relatedInformation` linking each error in the imported file. The importer's other checks still run on whatever parsed in the imported file. |
 | `macro-unused` | `let veggies = ...;` never referenced | warning (editor only) | only in files that contain a `make`; macros in library files are assumed exported |
 | `import-unused` | `use ./shops/aldi;` contributes nothing referenced | hint, rendered faded (editor only) | per `use` statement |
 

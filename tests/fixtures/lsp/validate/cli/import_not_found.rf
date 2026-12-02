@@ -1,0 +1,2 @@
+use ./missing;
+make 1 y;
