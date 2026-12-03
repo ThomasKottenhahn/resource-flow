@@ -1,0 +1,6 @@
+-- Smoke fixture for smoke.test.ts. The tag on `def` is an intended error (time-on-resource).
+def 1 a [time: 2 min];
+
+mix: 1 a -> 1 b;
+
+make 1 b;
