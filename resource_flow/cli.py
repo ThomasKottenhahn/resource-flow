@@ -51,8 +51,13 @@ def _run_variants(ctx: ProgramContext, args: argparse.Namespace) -> None:
 
 def main() -> None:
     """Command-line interface entry point for compiling .rf files and outputting the solved plan."""
+    if sys.argv[1:] in (["lsp"], ["lsp", "--stdio"]):  # --stdio is ignored; a recipe named lsp is passed as ./lsp
+        from resource_flow.lsp import main as lsp_main
+
+        return lsp_main()
     parser = argparse.ArgumentParser(
-        description="Resource Flow Compiler - compiles resource recipes and resolves DAG scales."
+        description="Resource Flow Compiler - compiles resource recipes and resolves DAG scales.",
+        epilog="rflow lsp — start the language server (stdio)",
     )
     parser.add_argument("input", help="Path to the .rf source file to compile.")
     parser.add_argument(

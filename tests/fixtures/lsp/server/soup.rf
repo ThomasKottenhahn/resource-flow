@@ -1,0 +1,5 @@
+use ./shops/lidl;
+
+chop: 1 kg carrots -> 1 kg chopped carrots;
+
+make 1 kg chopped carrots;

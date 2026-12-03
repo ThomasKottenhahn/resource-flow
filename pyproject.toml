@@ -10,13 +10,16 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "lark>=1.0.0",
-    "pygls>=1.0.0",
+    "pygls>=2.0",
+    "lsprotocol>=2025.0.0",
 ]
 
 [project.optional-dependencies]
 test = [
     "pytest>=7.0.0",
     "hypothesis>=6.0.0",
+    "pytest-lsp>=0.4",
+    "pytest-asyncio>=0.23",
     "setuptools>=61.0.0",
     "tomli>=2.0.0; python_version < '3.11'",
 ]

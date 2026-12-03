@@ -21,6 +21,14 @@ rflow <file_path> [-o <output>] [--json] [--time-unit s|min|h] [--variants "<arg
 | `--solver` | | `exact` (default) or `local`. Picks the solver for the plan and for `--variants`. See [Choosing a solver](#choosing-a-solver). |
 | `--help` | `-h` | Show help message and exit. |
 
+### Language server
+
+```bash
+rflow lsp [--stdio]
+```
+
+Starts the language server, speaking LSP over stdin and stdout. The VS Code extension runs this command (see the `resourceFlow.server.command` setting). `--stdio` is accepted and ignored, because stdio is the only transport. The command must be exactly `rflow lsp` or `rflow lsp --stdio`, so a recipe file named `lsp` is passed as `rflow ./lsp`.
+
 ---
 
 ## Examples
