@@ -230,3 +230,6 @@ CONTEXT.md
 EXAMPLES_GUIDE.md
 test_out/
 *.vsix
+.vscode-test/
+vscode-extension/resource-flow/out/
+node_modules/
